@@ -1,12 +1,13 @@
 # Single-file Release iOS 27 SDK IPA builder for kitknox/rootshell (Paid Apple Developer Account)
-# Save as: .github/workflows/build-ios-ipa.yml
+# Save as: .github/workflows/build-ios-ipa-release.yml
 #
 # Highlights:
-#   - Strictly optimized Release archive (xcodebuild archive, ReleaseAppStore, WMO -O, stripped)
+#   - Strictly optimized Release archive (xcodebuild archive, ReleaseAppStore, singlefile -O, stripped)
 #   - Native Xcode 27 / iOS 27 SDK on Apple Silicon (runs-on: xcode-27)
 #   - Bundles unpatched Iosevka Term v34.9.2 from be5invis/Iosevka (SHA-256 verified),
 #     sets it as default font at build time (zero git diffs), strips 0xProto / FiraCode / GeistMono,
 #     and keeps SymbolsNerdFontMono as Nerd Font icon fallback (Nerd Fonts 3.4.0, matches GhosttyKit)
+#   - Ephemeral CloudKit launch-crash guard when include_icloud=false (zero git diffs)
 #   - Keeps VPNTunnelExtension.appex (HTTP Capture, SSH VPN, Tailscale) + Live Activity widget
 #   - Deep IPA cleanup before signing (drops stale signatures, dSYMs, headers/modules, xattrs, junk)
 #   - Side-by-side identity via upstream Configuration/Identity.xcconfig (zero Swift/xcodeproj diffs)
@@ -18,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       org_identifier:
-        description: "Reverse-DNS org prefix for side-by-side install (bundle ID becomes <org>.rootshell)"
+        description: "Reverse-DNS org prefix for side-by-side install (bundle ID becomes <org>.rootshell; app group group.<org>.ghostty)"
         required: true
         default: "com.mindthegaplab"
         type: string
@@ -49,7 +50,7 @@ on:
           - core
           - extended
       include_icloud:
-        description: "Keep CloudKit/iCloud entitlements (requires iCloud.<org>.rootshell on your Apple ID)"
+        description: "Keep CloudKit/iCloud entitlements (false applies ephemeral launch-crash guard)"
         required: false
         default: false
         type: boolean
@@ -95,8 +96,24 @@ jobs:
       INCLUDE_PUSH: ${{ inputs.include_push }}
 
     steps:
+      - name: Validate required inputs & Team ID
+        run: |
+          set -euo pipefail
+          if [ -z "$TEAM_ID" ]; then
+            echo "::error::APPLE_TEAM_ID secret/variable (or team_id input) is empty. Refusing to bake upstream Team ID D97ZME3ET2 into Info.plist."
+            exit 1
+          fi
+          if ! printf '%s' "$TEAM_ID" | grep -Eq '^[A-Z0-9]{10}$'; then
+            echo "::warning::TEAM_ID does not match standard 10-char uppercase alphanumeric Apple Team ID format."
+          fi
+          if ! printf '%s' "$ORG_ID" | grep -Eq '^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$'; then
+            echo "::error::org_identifier '$ORG_ID' must be a valid reverse-DNS prefix (e.g. com.mindthegaplab)."
+            exit 1
+          fi
+          echo "Identity validated: org=$ORG_ID, include_icloud=$INCLUDE_ICLOUD, include_push=$INCLUDE_PUSH"
+
       - name: Checkout (blobless full history for monotonic build number)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -111,12 +128,12 @@ jobs:
           swift --version
 
       - name: Cache Iosevka Term TTF files
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .ci-fonts/IosevkaTerm
           key: iosevka-term-v${{ env.IOSEVKA_VERSION }}-${{ env.IOSEVKA_HINTING }}-${{ env.IOSEVKA_WEIGHTS }}
 
-      - name: Fetch Iosevka Term v34.9.2 & patch default font (workspace only)
+      - name: Fetch Iosevka Term v34.9.2 & apply ephemeral workspace patches
         id: font
         run: |
           set -euo pipefail
@@ -153,7 +170,12 @@ jobs:
             echo "Downloading $ARCHIVE..."
             curl -fL --retry 3 "$DL_URL" -o "$ZIP_PATH"
 
-            echo "${EXPECTED_SHA256}  ${ZIP_PATH}" | shasum -a 256 -c -
+            ACTUAL_SHA256=$(shasum -a 256 "$ZIP_PATH" | awk '{print $1}')
+            if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+              echo "ERROR: SHA-256 mismatch for $ARCHIVE (got $ACTUAL_SHA256, expected $EXPECTED_SHA256)" >&2
+              exit 1
+            fi
+            echo "Verified SHA-256 for $ARCHIVE: $ACTUAL_SHA256"
 
             # Extract only the requested exact TTF faces (handles flat or nested zip layout)
             python3 - "$ZIP_PATH" "$FONT_DIR" "${FACES[@]}" <<'PYEOF'
@@ -227,23 +249,71 @@ jobs:
           echo "Resolved CoreText family name: '$FAMILY_NAME'"
           echo "family_name=$FAMILY_NAME" >> "$GITHUB_OUTPUT"
 
-          # Ephemerally patch Settings.Font.family default in the runner workspace (no git diff on fork)
-          python3 - "$FAMILY_NAME" <<'PYEOF'
+          # Ephemerally patch workspace Swift sources (zero git diffs on fork):
+          #   1) Set Settings.Font.family default to Iosevka Term
+          #   2) If include_icloud=false, make CloudKit container lazy & skip startup CloudKit calls
+          python3 - "$FAMILY_NAME" "$INCLUDE_ICLOUD" <<'PYEOF'
           import re, sys
 
-          family = sys.argv[1]
-          path = "rootshell/Core/SettingsSync/Registry/Settings+Appearance.swift"
-          with open(path, "r", encoding="utf-8") as f:
-              src = f.read()
+          family, inc_icloud = sys.argv[1], sys.argv[2].lower() == "true"
 
-          pattern = r'("fontFamily",\s*default:\s*)nil(\s*,\s*group:\s*\.font)'
-          patched, count = re.subn(pattern, rf'\1"{family}"\2', src, count=1)
-          if count != 1:
-              sys.exit(f"ERROR: expected 1 fontFamily default match in {path}, found {count}")
+          def patch_exact(path, replacements):
+              with open(path, "r", encoding="utf-8") as f:
+                  src = f.read()
+              for label, pattern, repl in replacements:
+                  src, count = re.subn(pattern, repl, src, count=1)
+                  if count != 1:
+                      sys.exit(f"ERROR: [{label}] expected 1 match in {path}, found {count}")
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(src)
+              print(f"Patched {path} ({len(replacements)} edit(s))")
 
-          with open(path, "w", encoding="utf-8") as f:
-              f.write(patched)
-          print(f"Patched {path} default fontFamily -> {family!r}")
+          patch_exact("rootshell/Core/SettingsSync/Registry/Settings+Appearance.swift", [
+              (
+                  "default fontFamily",
+                  r'("fontFamily",\s*default:\s*)nil(\s*,\s*group:\s*\.font)',
+                  rf'\1"{family}"\2',
+              ),
+          ])
+
+          if not inc_icloud:
+              patch_exact("rootshell/Core/CloudKit/CloudKitSyncManager.swift", [
+                  (
+                      "lazy container",
+                      r'private let container: CKContainer\b',
+                      '@ObservationIgnored private lazy var container: CKContainer = CKContainer(identifier: AppIdentifiers.iCloudContainerID)',
+                  ),
+                  (
+                      "lazy database",
+                      r'private let database: CKDatabase\b',
+                      '@ObservationIgnored private lazy var database: CKDatabase = container.privateCloudDatabase',
+                  ),
+                  (
+                      "drop eager init",
+                      r'[ \t]*self\.container = CKContainer\(identifier: AppIdentifiers\.iCloudContainerID\)\n[ \t]*self\.database = container\.privateCloudDatabase\n',
+                      '',
+                  ),
+                  (
+                      "guard setEnabled",
+                      r'(func setEnabled\(_ enabled: Bool\) async throws \{\n[ \t]*guard enabled != isSyncEnabled else \{ return \}\n)',
+                      r'\1        if enabled { syncState = .error(.accountNotAvailable); throw CloudKitSyncError.accountNotAvailable }\n',
+                  ),
+                  (
+                      "force loadSettings off",
+                      r'isSyncEnabled = UserDefaults\.standard\.bool\(forKey: CloudKitSyncSettings\.enabledKey\)',
+                      'isSyncEnabled = false',
+                  ),
+              ])
+
+              patch_exact("rootshell/App/AppDelegate.swift", [
+                  (
+                      "skip startup CloudKit diagnostics",
+                      r'Task \{ @MainActor in\n[ \t]*await CloudKitSyncManager\.shared\.logDiagnostics\(\)\n[ \t]*await CloudKitSyncManager\.shared\.revalidateSubscriptionsIfNeeded\(\)\n[ \t]*\}',
+                      '// CloudKit startup calls skipped (include_icloud=false)',
+                  ),
+              ])
+          else:
+              print("include_icloud=true: leaving CloudKitSyncManager & AppDelegate untouched")
           PYEOF
 
       - name: Configure 3-host .netrc for SwiftPM binary targets
@@ -263,7 +333,7 @@ jobs:
           fi
 
       - name: Cache Swift Package Manager
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/Library/Caches/org.swift.swiftpm
@@ -293,6 +363,7 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/derived"
             -clonedSourcePackagesDirPath SourcePackages
             -packageAuthorizationProvider netrc
+            -disableAutomaticPackageResolution
             -skipPackagePluginValidation
             -skipMacroValidation
             CODE_SIGNING_ALLOWED=NO
@@ -303,7 +374,7 @@ jobs:
             GCC_OPTIMIZATION_LEVEL=s
             SWIFT_OPTIMIZATION_LEVEL=-O
             SWIFT_COMPILATION_MODE=singlefile
-            SWFIT_WHOLE_MODULE_OPTIMIZATION=NO
+            SWIFT_WHOLE_MODULE_OPTIMIZATION=NO
             GCC_GENERATE_DEBUGGING_SYMBOLS=NO
             DEBUG_INFORMATION_FORMAT=dwarf
             DEPLOYMENT_POSTPROCESSING=YES
@@ -312,13 +383,33 @@ jobs:
             STRIP_SWIFT_SYMBOLS=YES
             "ROOTSHELL_ORG_IDENTIFIER=$ORG_ID"
             "ROOTSHELL_ICLOUD_CONTAINER=iCloud.${ORG_ID}.rootshell"
+            "ROOTSHELL_DEVELOPMENT_TEAM=$TEAM_ID"
           )
 
-          if [ -n "$TEAM_ID" ]; then
-            ARCHIVE_ARGS+=("ROOTSHELL_DEVELOPMENT_TEAM=$TEAM_ID")
-          fi
+          LOG_FILE="$RUNNER_TEMP/xcodebuild-archive.log"
+          set +e
+          xcodebuild "${ARCHIVE_ARGS[@]}" archive 2>&1 \
+            | tee "$LOG_FILE" \
+            | awk '
+                /^(\*\* |=== |Build target |CompileSwift |SwiftCompile |Ld |CreateBuildDirectory |PhaseScriptExecution |ProcessInfoPlistFile |LinkStoryboards |CompileAssetCatalog |MetalLink )/ {
+                  if (length($0) > 180) { print substr($0, 1, 180) " ..." } else { print $0 }
+                  fflush()
+                  next
+                }
+                /(error:|fatal error:|ARCHIVE SUCCEEDED|ARCHIVE FAILED)/ {
+                  print $0
+                  fflush()
+                }
+              '
+          ARCHIVE_RC=${PIPESTATUS[0]}
+          set -e
 
-          xcodebuild "${ARCHIVE_ARGS[@]}" archive
+          echo "Full xcodebuild log size: $(ls -lh "$LOG_FILE" | awk '{print $5}')"
+          if [ "$ARCHIVE_RC" -ne 0 ]; then
+            echo "::error::xcodebuild archive failed with exit code $ARCHIVE_RC — last 120 lines of raw log:"
+            tail -n 120 "$LOG_FILE"
+            exit "$ARCHIVE_RC"
+          fi
 
       - name: Swap fonts, clean bundle, render entitlements, ad-hoc sign, and package Release IPA
         id: package
@@ -411,12 +502,11 @@ jobs:
             -destination 'generic/platform=iOS'
             -clonedSourcePackagesDirPath SourcePackages
             -packageAuthorizationProvider netrc
+            -disableAutomaticPackageResolution
             "ROOTSHELL_ORG_IDENTIFIER=$ORG_ID"
             "ROOTSHELL_ICLOUD_CONTAINER=iCloud.${ORG_ID}.rootshell"
+            "ROOTSHELL_DEVELOPMENT_TEAM=$TEAM_ID"
           )
-          if [ -n "$TEAM_ID" ]; then
-            SETTINGS_ARGS+=("ROOTSHELL_DEVELOPMENT_TEAM=$TEAM_ID")
-          fi
           xcodebuild "${SETTINGS_ARGS[@]}" -showBuildSettings -json 2>/dev/null > "$STAGE/settings.json"
 
           # 6) Render $(VAR) placeholders per target and prune disabled entitlements
@@ -514,14 +604,20 @@ jobs:
           APP_GRP=$(/usr/libexec/PlistBuddy -c "Print :RootshellDefaultAppGroup" "$SIGNED/Info.plist" 2>/dev/null || echo "-")
           KC_GRP=$(/usr/libexec/PlistBuddy -c "Print :RootshellKeychainAccessGroup" "$SIGNED/Info.plist" 2>/dev/null || echo "-")
           FONT_COUNT=$(find "$FONTS_DIR/IosevkaTerm" -name 'IosevkaTerm-*.ttf' | wc -l | tr -d ' ')
+          if [ "$INCLUDE_ICLOUD" = "true" ]; then
+            CK_STATUS="iCloud enabled (upstream untouched)"
+          else
+            CK_STATUS="guarded (lazy container, launch calls skipped)"
+          fi
 
           {
             echo "### Built Release \`$IPA_NAME\` ($IPA_SIZE)"
             echo ""
             echo "| Component | Value |"
             echo "|---|---|"
-            echo "| **Configuration** | \`$CONFIGURATION\` (Release archive, WMO \`-O\`, stripped) |"
+            echo "| **Configuration** | \`$CONFIGURATION\` (Release archive, \`singlefile -O\`, no debug symbols, stripped) |"
             echo "| **Default Font** | \`$DEFAULT_FONT_FAMILY\` (upstream \`v${IOSEVKA_VERSION}\`, \`${IOSEVKA_HINTING}\`, \`$FONT_COUNT\` TTFs; \`0xProto\`/\`FiraCode\`/\`GeistMono\` removed, \`SymbolsNerdFontMono\` kept) |"
+            echo "| **CloudKit** | $CK_STATUS |"
             echo "| **Main App** | \`$APP_BID\` |"
             echo "| **VPN / HTTP Capture** | \`$VPN_BID\` |"
             echo "| **Live Activity Widget** | \`$WID_BID\` |"
@@ -532,7 +628,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Release IPA artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: rootshell-release-ios27-ipa
           path: dist/*.ipa
@@ -541,12 +637,18 @@ jobs:
 
       - name: Upload Xcode logs on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: xcode-build-logs
-          path: ${{ runner.temp }}/derived/Build/**/*.xcactivitylog
+          path: |
+            ${{ runner.temp }}/xcodebuild-archive.log
+            ${{ runner.temp }}/derived/Build/**/*.xcactivitylog
           retention-days: 7
           if-no-files-found: ignore
+
+      - name: Clean up temporary credentials
+        if: always()
+        run: rm -f ~/.netrc
 
   release:
     name: Publish Rolling Release
@@ -557,7 +659,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: rootshell-release-ios27-ipa
           path: dist/
