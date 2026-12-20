@@ -574,4 +574,3 @@ jobs:
               --title "rootshell release-ios" \
               --notes "Optimized Release Xcode 27 / iOS 27 SDK build ($VER build $BNUM) with VPNTunnelExtension and Iosevka Term v34.9.2."
           fi
-```[cite: 8]
