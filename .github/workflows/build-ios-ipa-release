@@ -1,0 +1,393 @@
+# Single-file Release iOS 27 SDK IPA builder for kitknox/rootshell (Paid Apple Developer Account)
+# Save as: .github/workflows/build-ios-ipa.yml
+#
+# Highlights:
+#   - Strictly optimized Release archive (xcodebuild archive, ReleaseAppStore, WMO -O, stripped)
+#   - Zero test targets, zero debug symbols inside the .ipa (dSYMs stay in archive, outside Payload)
+#   - Native Xcode 27 / iOS 27 SDK on Apple Silicon (runs-on: xcode-27)
+#   - Keeps VPNTunnelExtension.appex (HTTP Capture, SSH VPN, Tailscale) + Live Activity widget
+#   - Deep IPA cleanup before signing (drops stale signatures, dSYMs, headers/modules, xattrs, junk)
+#   - Side-by-side identity via upstream Configuration/Identity.xcconfig (zero Swift/xcodeproj diffs)
+#   - Keeps ROOTSHELL_ENABLE_WASM=NO (required by upstream WasmToolchainManager.swift)
+
+name: Build Release iOS IPA (Xcode 27 + VPN)
+
+on:
+  workflow_dispatch:
+    inputs:
+      org_identifier:
+        description: "Reverse-DNS org prefix for side-by-side install (bundle ID becomes <org>.rootshell)"
+        required: true
+        default: "com.mindthegaplab"
+        type: string
+      team_id:
+        description: "10-char Apple Team ID (optional; falls back to repo secret/var APPLE_TEAM_ID)"
+        required: false
+        default: ""
+        type: string
+      display_name:
+        description: "Home Screen app name (empty keeps 'rootshell')"
+        required: false
+        default: "rootshell+"
+        type: string
+      include_icloud:
+        description: "Keep CloudKit/iCloud entitlements (requires iCloud.<org>.rootshell on your Apple ID)"
+        required: false
+        default: false
+        type: boolean
+      include_push:
+        description: "Keep PushNotificationService.appex + APNs/Associated Domains"
+        required: false
+        default: false
+        type: boolean
+      publish_release:
+        description: "Also publish the IPA to a rolling GitHub Release (tag: release-ios)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Release iOS 27 IPA (with VPN)
+    runs-on: xcode-27
+    timeout-minutes: 180
+    outputs:
+      ipa_name: ${{ steps.package.outputs.ipa_name }}
+      version: ${{ steps.package.outputs.version }}
+      build_num: ${{ steps.package.outputs.build_num }}
+
+    env:
+      PROJECT: rootshell.xcodeproj
+      SCHEME: rootshell-AppStore
+      CONFIGURATION: ReleaseAppStore
+      ORG_ID: ${{ inputs.org_identifier }}
+      TEAM_ID: ${{ inputs.team_id || secrets.APPLE_TEAM_ID || vars.APPLE_TEAM_ID || '' }}
+      DISPLAY_NAME: ${{ inputs.display_name }}
+      INCLUDE_ICLOUD: ${{ inputs.include_icloud }}
+      INCLUDE_PUSH: ${{ inputs.include_push }}
+
+    steps:
+      - name: Checkout (blobless full history for monotonic build number)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Show toolchain & SDK versions
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          swift --version
+
+      - name: Configure 3-host .netrc for SwiftPM binary targets
+        env:
+          SPM_GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          umask 077
+          printf 'machine api.github.com login x-access-token password %s\n' "$SPM_GH_TOKEN" > ~/.netrc
+          printf 'machine github.com login x-access-token password %s\n' "$SPM_GH_TOKEN" >> ~/.netrc
+          printf 'machine objects.githubusercontent.com login x-access-token password %s\n' "$SPM_GH_TOKEN" >> ~/.netrc
+          echo "Configured ~/.netrc ($(wc -l < ~/.netrc) lines)"
+
+      - name: Ensure Xcode Metal Toolchain is installed
+        run: |
+          if ! xcodebuild -showComponent MetalToolchain 2>/dev/null | grep -q 'Status: installed'; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+
+      - name: Cache Swift Package Manager
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            ~/Library/Caches/org.swift.swiftpm-manifest
+            SourcePackages
+          key: spm-x27-${{ hashFiles('rootshell.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          restore-keys: |
+            spm-x27-
+
+      - name: Resolve Swift packages
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -clonedSourcePackagesDirPath SourcePackages \
+            -packageAuthorizationProvider netrc
+
+      - name: Archive optimized Release iOS arm64 app (with VPNTunnelExtension)
+        run: |
+          set -euo pipefail
+          ARCHIVE_ARGS=(
+            -project "$PROJECT"
+            -scheme "$SCHEME"
+            -configuration "$CONFIGURATION"
+            -destination 'generic/platform=iOS'
+            -archivePath "$RUNNER_TEMP/rootshell.xcarchive"
+            -derivedDataPath "$RUNNER_TEMP/derived"
+            -clonedSourcePackagesDirPath SourcePackages
+            -packageAuthorizationProvider netrc
+            -skipPackagePluginValidation
+            -skipMacroValidation
+            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_REQUIRED=NO
+            CODE_SIGN_IDENTITY=""
+            EXPANDED_CODE_SIGN_IDENTITY=""
+            ENABLE_TESTABILITY=NO
+            GCC_OPTIMIZATION_LEVEL=s
+            SWIFT_OPTIMIZATION_LEVEL=-O
+            SWIFT_COMPILATION_MODE=wholemodule
+            DEBUG_INFORMATION_FORMAT=dwarf-with-dsym
+            DEPLOYMENT_POSTPROCESSING=YES
+            STRIP_INSTALLED_PRODUCT=YES
+            COPY_PHASE_STRIP=YES
+            STRIP_SWIFT_SYMBOLS=YES
+            "ROOTSHELL_ORG_IDENTIFIER=$ORG_ID"
+            "ROOTSHELL_ICLOUD_CONTAINER=iCloud.${ORG_ID}.rootshell"
+          )
+
+          if [ -n "$TEAM_ID" ]; then
+            ARCHIVE_ARGS+=("ROOTSHELL_DEVELOPMENT_TEAM=$TEAM_ID")
+          fi
+
+          xcodebuild "${ARCHIVE_ARGS[@]}" archive
+
+      - name: Clean bundle, render entitlements, ad-hoc sign, and package Release IPA
+        id: package
+        run: |
+          set -euo pipefail
+          APP_PATH="$RUNNER_TEMP/rootshell.xcarchive/Products/Applications/rootshell.app"
+          [ -d "$APP_PATH" ] || { echo "ERROR: rootshell.app not found at $APP_PATH" >&2; exit 1; }
+
+          STAGE=$(mktemp -d)
+          trap 'rm -rf "$STAGE"' EXIT
+          mkdir -p "$STAGE/Payload"
+          cp -R "$APP_PATH" "$STAGE/Payload/"
+          SIGNED="$STAGE/Payload/rootshell.app"
+
+          SIZE_BEFORE=$(du -sh "$SIGNED" | awk '{print $1}')
+
+          # 1) Prune optional extensions (always keep VPNTunnelExtension + SessionActivityWidget)
+          if [ "$INCLUDE_PUSH" != "true" ]; then
+            rm -rf "$SIGNED/PlugIns/PushNotificationService.appex"
+          fi
+
+          # 2) Deep IPA cleanup: strip non-runtime artifacts, stale signing, debug/dev files, macOS junk
+          rm -rf "$SIGNED/Watch" "$SIGNED/WatchPlaceholder" "$SIGNED/SC_Info"
+          find "$SIGNED" \( \
+            -name "*.dSYM" -o \
+            -name "*.bcsymbolmap" -o \
+            -name "Headers" -o \
+            -name "PrivateHeaders" -o \
+            -name "Modules" -o \
+            -name "*.swiftmodule" -o \
+            -name "*.swiftdoc" -o \
+            -name "*.swiftsourceinfo" -o \
+            -name "*.abi.json" -o \
+            -name "*.tbd" -o \
+            -name "_CodeSignature" -o \
+            -name "embedded.mobileprovision" -o \
+            -name "CodeResources" -o \
+            -name ".DS_Store" -o \
+            -name "__MACOSX" -o \
+            -name "._*" \
+          \) -prune -exec rm -rf {} +
+
+          # Remove extended attributes (quarantine/Finder metadata) before signing
+          xattr -cr "$SIGNED"
+
+          # 3) Stamp monotonic CFBundleVersion + optional Display Name
+          BUILD_NUM=$(git rev-list --count HEAD)
+          MARKETING_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$SIGNED/Info.plist" 2>/dev/null || echo "0.0.0")
+          SHORT_SHA=$(git rev-parse --short HEAD)
+
+          for plist in "$SIGNED/Info.plist" "$SIGNED"/PlugIns/*.appex/Info.plist "$SIGNED"/Extensions/*.appex/Info.plist; do
+            [ -f "$plist" ] || continue
+            /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUM" "$plist"
+          done
+
+          if [ -n "$DISPLAY_NAME" ]; then
+            /usr/libexec/PlistBuddy -c "Delete :CFBundleDisplayName" "$SIGNED/Info.plist" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string $DISPLAY_NAME" "$SIGNED/Info.plist"
+          fi
+
+          # 4) Dump resolved Release build settings with identical identity overrides
+          SETTINGS_ARGS=(
+            -project "$PROJECT"
+            -scheme "$SCHEME"
+            -configuration "$CONFIGURATION"
+            -destination 'generic/platform=iOS'
+            -clonedSourcePackagesDirPath SourcePackages
+            -packageAuthorizationProvider netrc
+            "ROOTSHELL_ORG_IDENTIFIER=$ORG_ID"
+            "ROOTSHELL_ICLOUD_CONTAINER=iCloud.${ORG_ID}.rootshell"
+          )
+          if [ -n "$TEAM_ID" ]; then
+            SETTINGS_ARGS+=("ROOTSHELL_DEVELOPMENT_TEAM=$TEAM_ID")
+          fi
+          xcodebuild "${SETTINGS_ARGS[@]}" -showBuildSettings -json 2>/dev/null > "$STAGE/settings.json"
+
+          # 5) Render $(VAR) placeholders per target and prune disabled entitlements
+          python3 - "$STAGE/settings.json" "$STAGE" "$INCLUDE_ICLOUD" "$INCLUDE_PUSH" <<'PYEOF'
+          import json, os, plistlib, re, sys
+
+          settings_path, stage_dir, inc_icloud, inc_push = sys.argv[1:5]
+          inc_icloud = inc_icloud.lower() == "true"
+          inc_push = inc_push.lower() == "true"
+
+          with open(settings_path, "r", encoding="utf-8") as f:
+              entries = json.load(f)
+
+          by_target = {e.get("target", ""): e.get("buildSettings", {}) for e in entries}
+          default_bs = by_target.get("rootshell") or entries[0]["buildSettings"]
+
+          def render_ent(src_path, dst_path, target_name, is_main_app=False):
+              bs = dict(by_target.get(target_name, default_bs))
+              team = bs.get("ROOTSHELL_DEVELOPMENT_TEAM") or bs.get("DEVELOPMENT_TEAM") or ""
+              if team:
+                  bs.setdefault("AppIdentifierPrefix", team + ".")
+              with open(src_path, "r", encoding="utf-8") as f:
+                  text = f.read()
+              def fill(m):
+                  k = m.group(1)
+                  if k not in bs:
+                      sys.exit(f"ERROR: {src_path}: unresolved build setting $({k})")
+                  return bs[k]
+              for _ in range(5):
+                  text, n = re.subn(r"\$\((\w+)\)", fill, text)
+                  if n == 0:
+                      break
+              data = plistlib.loads(text.encode("utf-8"))
+              if is_main_app:
+                  if not inc_icloud:
+                      data.pop("com.apple.developer.icloud-container-identifiers", None)
+                      data.pop("com.apple.developer.icloud-services", None)
+                  if not inc_push:
+                      data.pop("aps-environment", None)
+                      data.pop("com.apple.developer.associated-domains", None)
+              with open(dst_path, "wb") as f:
+                  plistlib.dump(data, f, fmt=plistlib.FMT_XML)
+              print(f"Rendered {dst_path} (target={target_name}, keys={sorted(data.keys())})")
+
+          render_ent("rootshell/Entitlements/AppStore.entitlements",
+                     os.path.join(stage_dir, "app.entitlements"),
+                     "rootshell", is_main_app=True)
+          render_ent("VPNTunnelExtension/VPNTunnelExtension.entitlements",
+                     os.path.join(stage_dir, "vpn.entitlements"),
+                     "VPNTunnelExtension")
+          render_ent("SessionActivityWidget/SessionActivityWidget.entitlements",
+                     os.path.join(stage_dir, "widget.entitlements"),
+                     "SessionActivityWidgetExtension")
+          if inc_push and os.path.isfile("PushNotificationService/PushNotificationService.entitlements"):
+              render_ent("PushNotificationService/PushNotificationService.entitlements",
+                         os.path.join(stage_dir, "push.entitlements"),
+                         "PushNotificationService")
+          PYEOF
+
+          # 6) Ad-hoc sign inside-out so SideStore/SideInstaller read exact entitlements & zsign re-signs cleanly
+          codesign --force --deep -s - "$SIGNED"
+
+          if [ -d "$SIGNED/PlugIns/VPNTunnelExtension.appex" ]; then
+            codesign --force -s - --entitlements "$STAGE/vpn.entitlements" \
+              "$SIGNED/PlugIns/VPNTunnelExtension.appex"
+          fi
+          if [ -d "$SIGNED/PlugIns/SessionActivityWidgetExtension.appex" ]; then
+            codesign --force -s - --entitlements "$STAGE/widget.entitlements" \
+              "$SIGNED/PlugIns/SessionActivityWidgetExtension.appex"
+          fi
+          if [ "$INCLUDE_PUSH" = "true" ] && [ -d "$SIGNED/PlugIns/PushNotificationService.appex" ]; then
+            codesign --force -s - --entitlements "$STAGE/push.entitlements" \
+              "$SIGNED/PlugIns/PushNotificationService.appex"
+          fi
+
+          codesign --force -s - --entitlements "$STAGE/app.entitlements" "$SIGNED"
+          codesign --verify --deep "$SIGNED"
+
+          SIZE_AFTER=$(du -sh "$SIGNED" | awk '{print $1}')
+
+          # 7) Max-compression clean zip (-X omits Unix extra fields/xattrs)
+          mkdir -p dist
+          IPA_NAME="rootshell-${MARKETING_VER}-b${BUILD_NUM}-${SHORT_SHA}-release-ios27.ipa"
+          (cd "$STAGE" && zip -9 -X -qry "$GITHUB_WORKSPACE/dist/$IPA_NAME" Payload)
+          IPA_SIZE=$(ls -lh "$GITHUB_WORKSPACE/dist/$IPA_NAME" | awk '{print $5}')
+
+          echo "ipa_name=$IPA_NAME" >> "$GITHUB_OUTPUT"
+          echo "version=$MARKETING_VER" >> "$GITHUB_OUTPUT"
+          echo "build_num=$BUILD_NUM" >> "$GITHUB_OUTPUT"
+
+          # 8) Write signing & cleanup summary to GitHub Job Summary
+          APP_BID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$SIGNED/Info.plist")
+          VPN_BID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$SIGNED/PlugIns/VPNTunnelExtension.appex/Info.plist" 2>/dev/null || echo "removed")
+          WID_BID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$SIGNED/PlugIns/SessionActivityWidgetExtension.appex/Info.plist" 2>/dev/null || echo "removed")
+          APP_GRP=$(/usr/libexec/PlistBuddy -c "Print :RootshellDefaultAppGroup" "$SIGNED/Info.plist" 2>/dev/null || echo "-")
+          KC_GRP=$(/usr/libexec/PlistBuddy -c "Print :RootshellKeychainAccessGroup" "$SIGNED/Info.plist" 2>/dev/null || echo "-")
+
+          {
+            echo "### Built Release \`$IPA_NAME\` ($IPA_SIZE)"
+            echo ""
+            echo "| Component | Value |"
+            echo "|---|---|"
+            echo "| **Configuration** | \`$CONFIGURATION\` (Release archive, WMO \`-O\`, stripped) |"
+            echo "| **Main App** | \`$APP_BID\` |"
+            echo "| **VPN / HTTP Capture** | \`$VPN_BID\` |"
+            echo "| **Live Activity Widget** | \`$WID_BID\` |"
+            echo "| **App Group** | \`$APP_GRP\` |"
+            echo "| **Keychain Group** | \`$KC_GRP\` |"
+            echo "| **Version / Build** | \`$MARKETING_VER\` (\`$BUILD_NUM\`, commit \`$SHORT_SHA\`) |"
+            echo "| **Bundle Cleanup** | \`$SIZE_BEFORE\` → \`$SIZE_AFTER\` (.app) · \`$IPA_SIZE\` (.ipa) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Release IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rootshell-release-ios27-ipa
+          path: dist/*.ipa
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload Xcode logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcode-build-logs
+          path: ${{ runner.temp }}/derived/Build/**/*.xcactivitylog
+          retention-days: 7
+          if-no-files-found: ignore
+
+  release:
+    name: Publish Rolling Release
+    needs: build
+    if: ${{ inputs.publish_release }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: rootshell-release-ios27-ipa
+          path: dist/
+
+      - name: Create or update rolling release-ios release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VER: ${{ needs.build.outputs.version }}
+          BNUM: ${{ needs.build.outputs.build_num }}
+          IPA: ${{ needs.build.outputs.ipa_name }}
+        run: |
+          if gh release view release-ios -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload release-ios "dist/$IPA" -R "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create release-ios "dist/$IPA" -R "$GITHUB_REPOSITORY" \
+              --title "rootshell release-ios" \
+              --notes "Optimized Release Xcode 27 / iOS 27 SDK build ($VER build $BNUM) with VPNTunnelExtension."
+          fi
