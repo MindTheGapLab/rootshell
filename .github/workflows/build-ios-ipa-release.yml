@@ -3,14 +3,16 @@
 #
 # Highlights:
 #   - Strictly optimized Release archive (xcodebuild archive, ReleaseAppStore, WMO -O, stripped)
-#   - Zero test targets, zero debug symbols inside the .ipa (dSYMs stay in archive, outside Payload)
 #   - Native Xcode 27 / iOS 27 SDK on Apple Silicon (runs-on: xcode-27)
+#   - Bundles unpatched Iosevka Term v34.9.2 from be5invis/Iosevka (SHA-256 verified),
+#     sets it as default font at build time (zero git diffs), strips 0xProto / FiraCode / GeistMono,
+#     and keeps SymbolsNerdFontMono as Nerd Font icon fallback (Nerd Fonts 3.4.0, matches GhosttyKit)
 #   - Keeps VPNTunnelExtension.appex (HTTP Capture, SSH VPN, Tailscale) + Live Activity widget
 #   - Deep IPA cleanup before signing (drops stale signatures, dSYMs, headers/modules, xattrs, junk)
 #   - Side-by-side identity via upstream Configuration/Identity.xcconfig (zero Swift/xcodeproj diffs)
 #   - Keeps ROOTSHELL_ENABLE_WASM=NO (required by upstream WasmToolchainManager.swift)
 
-name: Build Release iOS IPA (Xcode 27 + VPN)
+name: Build Release iOS IPA (Xcode 27 + VPN + Iosevka)
 
 on:
   workflow_dispatch:
@@ -30,6 +32,22 @@ on:
         required: false
         default: "rootshell+"
         type: string
+      iosevka_hinting:
+        description: "unhinted (~123 MB DL; CoreText ignores TTF hinting) or hinted (~178 MB DL)"
+        required: false
+        default: "unhinted"
+        type: choice
+        options:
+          - unhinted
+          - hinted
+      iosevka_weights:
+        description: "core = Reg/Bold/Italic/BoldItalic (lean); extended = +Medium/SemiBold (Font Face picker)"
+        required: false
+        default: "core"
+        type: choice
+        options:
+          - core
+          - extended
       include_icloud:
         description: "Keep CloudKit/iCloud entitlements (requires iCloud.<org>.rootshell on your Apple ID)"
         required: false
@@ -55,7 +73,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build Release iOS 27 IPA (with VPN)
+    name: Build Release iOS 27 IPA (VPN + Iosevka)
     runs-on: xcode-27
     timeout-minutes: 180
     outputs:
@@ -67,6 +85,9 @@ jobs:
       PROJECT: rootshell.xcodeproj
       SCHEME: rootshell-AppStore
       CONFIGURATION: ReleaseAppStore
+      IOSEVKA_VERSION: "34.9.2"
+      IOSEVKA_HINTING: ${{ inputs.iosevka_hinting }}
+      IOSEVKA_WEIGHTS: ${{ inputs.iosevka_weights }}
       ORG_ID: ${{ inputs.org_identifier }}
       TEAM_ID: ${{ inputs.team_id || secrets.APPLE_TEAM_ID || vars.APPLE_TEAM_ID || '' }}
       DISPLAY_NAME: ${{ inputs.display_name }}
@@ -88,6 +109,142 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           swift --version
+
+      - name: Cache Iosevka Term TTF files
+        uses: actions/cache@v4
+        with:
+          path: .ci-fonts/IosevkaTerm
+          key: iosevka-term-v${{ env.IOSEVKA_VERSION }}-${{ env.IOSEVKA_HINTING }}-${{ env.IOSEVKA_WEIGHTS }}
+
+      - name: Fetch Iosevka Term v34.9.2 & patch default font (workspace only)
+        id: font
+        run: |
+          set -euo pipefail
+          FONT_DIR="$GITHUB_WORKSPACE/.ci-fonts/IosevkaTerm"
+          mkdir -p "$FONT_DIR"
+
+          if [ "$IOSEVKA_WEIGHTS" = "extended" ]; then
+            FACES=(Regular Italic Bold BoldItalic Medium MediumItalic SemiBold SemiBoldItalic)
+          else
+            FACES=(Regular Italic Bold BoldItalic)
+          fi
+
+          # Check whether every requested face is already warm from actions/cache
+          NEED_DOWNLOAD=false
+          for face in "${FACES[@]}"; do
+            dest="$FONT_DIR/IosevkaTerm-${face}.ttf"
+            if [ ! -s "$dest" ] || [ "$(stat -f%z "$dest")" -lt 500000 ]; then
+              NEED_DOWNLOAD=true
+              break
+            fi
+          done
+
+          if [ "$NEED_DOWNLOAD" = "true" ]; then
+            if [ "$IOSEVKA_HINTING" = "hinted" ]; then
+              ARCHIVE="PkgTTF-IosevkaTerm-${IOSEVKA_VERSION}.zip"
+              EXPECTED_SHA256="5a11f4194706b48545d4cf65bd0a44607a052bacb6bb7320cbb4311b9051de08"
+            else
+              ARCHIVE="PkgTTF-Unhinted-IosevkaTerm-${IOSEVKA_VERSION}.zip"
+              EXPECTED_SHA256="f5f5bbe06f693fb95528b30de32349b6d16e434e950f43d5d6659d1f9ee27c0"
+            fi
+
+            ZIP_PATH="$RUNNER_TEMP/$ARCHIVE"
+            DL_URL="https://github.com/be5invis/Iosevka/releases/download/v${IOSEVKA_VERSION}/${ARCHIVE}"
+            echo "Downloading $ARCHIVE..."
+            curl -fL --retry 3 "$DL_URL" -o "$ZIP_PATH"
+
+            echo "${EXPECTED_SHA256}  ${ZIP_PATH}" | shasum -a 256 -c -
+
+            # Extract only the requested exact TTF faces (handles flat or nested zip layout)
+            python3 - "$ZIP_PATH" "$FONT_DIR" "${FACES[@]}" <<'PYEOF'
+          import os, shutil, sys, zipfile
+
+          zip_path, font_dir = sys.argv[1], sys.argv[2]
+          faces = sys.argv[3:]
+          wanted = {f"IosevkaTerm-{face}.ttf" for face in faces}
+
+          found = set()
+          with zipfile.ZipFile(zip_path, "r") as zf:
+              for member in zf.infolist():
+                  base = os.path.basename(member.filename)
+                  if base in wanted and not member.is_dir():
+                      dest = os.path.join(font_dir, base)
+                      with zf.open(member) as src, open(dest, "wb") as dst:
+                          shutil.copyfileobj(src, dst)
+                      size = os.path.getsize(dest)
+                      if size < 500_000:
+                          sys.exit(f"ERROR: {base} unexpectedly small ({size} bytes)")
+                      print(f"Extracted {base} ({size:,} bytes)")
+                      found.add(base)
+
+          missing = sorted(wanted - found)
+          if missing:
+              sys.exit(f"ERROR: missing faces in {zip_path}: {missing}")
+          PYEOF
+
+            rm -f "$ZIP_PATH"
+          else
+            echo "Using cached Iosevka Term v${IOSEVKA_VERSION} (${IOSEVKA_HINTING}, ${IOSEVKA_WEIGHTS}) TTFs"
+          fi
+
+          # Validate all extracted TTFs via CoreText and print family/PostScript names;
+          # capture exact family name from IosevkaTerm-Regular.ttf (matches FontCatalogLoader.extractFontInfo)
+          TTF_PATHS=()
+          for face in "${FACES[@]}"; do
+            TTF_PATHS+=("$FONT_DIR/IosevkaTerm-${face}.ttf")
+          done
+
+          FAMILY_NAME=$(swift - "${TTF_PATHS[@]}" <<'SWIFTEOF'
+          import Foundation
+          import CoreGraphics
+          import CoreText
+
+          var regularFamily: String?
+          for path in CommandLine.arguments.dropFirst() {
+              let url = URL(fileURLWithPath: path)
+              guard let provider = CGDataProvider(url: url as CFURL),
+                    let cgFont = CGFont(provider) else {
+                  fputs("ERROR: failed to parse font: \(path)\n", stderr)
+                  exit(1)
+              }
+              let ctFont = CTFontCreateWithGraphicsFont(cgFont, 12, nil, nil)
+              let family = CTFontCopyFamilyName(ctFont) as String
+              let psName = CTFontCopyPostScriptName(ctFont) as String
+              let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int64) ?? 0
+              fputs("Verified \(url.lastPathComponent): family='\(family)' ps='\(psName)' (\(size) bytes)\n", stderr)
+              if url.lastPathComponent == "IosevkaTerm-Regular.ttf" {
+                  regularFamily = family
+              }
+          }
+          guard let family = regularFamily else {
+              fputs("ERROR: IosevkaTerm-Regular.ttf not present\n", stderr)
+              exit(1)
+          }
+          print(family)
+          SWIFTEOF
+          )
+
+          echo "Resolved CoreText family name: '$FAMILY_NAME'"
+          echo "family_name=$FAMILY_NAME" >> "$GITHUB_OUTPUT"
+
+          # Ephemerally patch Settings.Font.family default in the runner workspace (no git diff on fork)
+          python3 - "$FAMILY_NAME" <<'PYEOF'
+          import re, sys
+
+          family = sys.argv[1]
+          path = "rootshell/Core/SettingsSync/Registry/Settings+Appearance.swift"
+          with open(path, "r", encoding="utf-8") as f:
+              src = f.read()
+
+          pattern = r'("fontFamily",\s*default:\s*)nil(\s*,\s*group:\s*\.font)'
+          patched, count = re.subn(pattern, rf'\1"{family}"\2', src, count=1)
+          if count != 1:
+              sys.exit(f"ERROR: expected 1 fontFamily default match in {path}, found {count}")
+
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(patched)
+          print(f"Patched {path} default fontFamily -> {family!r}")
+          PYEOF
 
       - name: Configure 3-host .netrc for SwiftPM binary targets
         env:
@@ -161,8 +318,10 @@ jobs:
 
           xcodebuild "${ARCHIVE_ARGS[@]}" archive
 
-      - name: Clean bundle, render entitlements, ad-hoc sign, and package Release IPA
+      - name: Swap fonts, clean bundle, render entitlements, ad-hoc sign, and package Release IPA
         id: package
+        env:
+          DEFAULT_FONT_FAMILY: ${{ steps.font.outputs.family_name }}
         run: |
           set -euo pipefail
           APP_PATH="$RUNNER_TEMP/rootshell.xcarchive/Products/Applications/rootshell.app"
@@ -176,12 +335,35 @@ jobs:
 
           SIZE_BEFORE=$(du -sh "$SIGNED" | awk '{print $1}')
 
-          # 1) Prune optional extensions (always keep VPNTunnelExtension + SessionActivityWidget)
+          # 1) Swap bundled fonts: remove 0xProto / FiraCode / GeistMono, keep SymbolsNerdFontMono, add IosevkaTerm
+          SYM_DIR=$(find "$SIGNED" -type d -name "SymbolsNerdFont" -print -quit)
+          if [ -n "$SYM_DIR" ]; then
+            FONTS_DIR=$(dirname "$SYM_DIR")
+          elif [ -d "$SIGNED/fonts" ]; then
+            FONTS_DIR="$SIGNED/fonts"
+          else
+            echo "ERROR: could not locate bundled fonts directory in $SIGNED" >&2
+            exit 1
+          fi
+          echo "Located bundled fonts directory: $FONTS_DIR"
+
+          rm -rf "$FONTS_DIR/0xProto" "$FONTS_DIR/FiraCode" "$FONTS_DIR/GeistMono"
+          find "$FONTS_DIR" -maxdepth 2 -type f \( -iname "0xProto*" -o -iname "FiraCode*" -o -iname "GeistMono*" \) -delete
+
+          mkdir -p "$FONTS_DIR/IosevkaTerm"
+          cp "$GITHUB_WORKSPACE/.ci-fonts/IosevkaTerm/"IosevkaTerm-*.ttf "$FONTS_DIR/IosevkaTerm/"
+
+          # Verify SymbolsNerdFont fallback survived and IosevkaTerm is present
+          find "$FONTS_DIR" -type f \( -name "*.ttf" -o -name "*.otf" \) | sort
+          [ -n "$(find "$FONTS_DIR" -iname '*SymbolsNerdFont*' -print -quit)" ] || { echo "ERROR: SymbolsNerdFont missing!" >&2; exit 1; }
+          [ -n "$(find "$FONTS_DIR/IosevkaTerm" -name 'IosevkaTerm-*.ttf' -print -quit)" ] || { echo "ERROR: IosevkaTerm missing!" >&2; exit 1; }
+
+          # 2) Prune optional extensions (always keep VPNTunnelExtension + SessionActivityWidget)
           if [ "$INCLUDE_PUSH" != "true" ]; then
             rm -rf "$SIGNED/PlugIns/PushNotificationService.appex"
           fi
 
-          # 2) Deep IPA cleanup: strip non-runtime artifacts, stale signing, debug/dev files, macOS junk
+          # 3) Deep IPA cleanup: strip non-runtime artifacts, stale signing, debug/dev files, macOS junk
           rm -rf "$SIGNED/Watch" "$SIGNED/WatchPlaceholder" "$SIGNED/SC_Info"
           find "$SIGNED" \( \
             -name "*.dSYM" -o \
@@ -202,10 +384,9 @@ jobs:
             -name "._*" \
           \) -prune -exec rm -rf {} +
 
-          # Remove extended attributes (quarantine/Finder metadata) before signing
           xattr -cr "$SIGNED"
 
-          # 3) Stamp monotonic CFBundleVersion + optional Display Name
+          # 4) Stamp monotonic CFBundleVersion + optional Display Name
           BUILD_NUM=$(git rev-list --count HEAD)
           MARKETING_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$SIGNED/Info.plist" 2>/dev/null || echo "0.0.0")
           SHORT_SHA=$(git rev-parse --short HEAD)
@@ -220,7 +401,7 @@ jobs:
             /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string $DISPLAY_NAME" "$SIGNED/Info.plist"
           fi
 
-          # 4) Dump resolved Release build settings with identical identity overrides
+          # 5) Dump resolved Release build settings with identical identity overrides
           SETTINGS_ARGS=(
             -project "$PROJECT"
             -scheme "$SCHEME"
@@ -236,7 +417,7 @@ jobs:
           fi
           xcodebuild "${SETTINGS_ARGS[@]}" -showBuildSettings -json 2>/dev/null > "$STAGE/settings.json"
 
-          # 5) Render $(VAR) placeholders per target and prune disabled entitlements
+          # 6) Render $(VAR) placeholders per target and prune disabled entitlements
           python3 - "$STAGE/settings.json" "$STAGE" "$INCLUDE_ICLOUD" "$INCLUDE_PUSH" <<'PYEOF'
           import json, os, plistlib, re, sys
 
@@ -293,7 +474,7 @@ jobs:
                          "PushNotificationService")
           PYEOF
 
-          # 6) Ad-hoc sign inside-out so SideStore/SideInstaller read exact entitlements & zsign re-signs cleanly
+          # 7) Ad-hoc sign inside-out so SideStore/SideInstaller read exact entitlements & zsign re-signs cleanly
           codesign --force --deep -s - "$SIGNED"
 
           if [ -d "$SIGNED/PlugIns/VPNTunnelExtension.appex" ]; then
@@ -314,7 +495,7 @@ jobs:
 
           SIZE_AFTER=$(du -sh "$SIGNED" | awk '{print $1}')
 
-          # 7) Max-compression clean zip (-X omits Unix extra fields/xattrs)
+          # 8) Max-compression clean zip (-X omits Unix extra fields/xattrs)
           mkdir -p dist
           IPA_NAME="rootshell-${MARKETING_VER}-b${BUILD_NUM}-${SHORT_SHA}-release-ios27.ipa"
           (cd "$STAGE" && zip -9 -X -qry "$GITHUB_WORKSPACE/dist/$IPA_NAME" Payload)
@@ -324,12 +505,13 @@ jobs:
           echo "version=$MARKETING_VER" >> "$GITHUB_OUTPUT"
           echo "build_num=$BUILD_NUM" >> "$GITHUB_OUTPUT"
 
-          # 8) Write signing & cleanup summary to GitHub Job Summary
+          # 9) Write signing, font & cleanup summary to GitHub Job Summary
           APP_BID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$SIGNED/Info.plist")
           VPN_BID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$SIGNED/PlugIns/VPNTunnelExtension.appex/Info.plist" 2>/dev/null || echo "removed")
           WID_BID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$SIGNED/PlugIns/SessionActivityWidgetExtension.appex/Info.plist" 2>/dev/null || echo "removed")
           APP_GRP=$(/usr/libexec/PlistBuddy -c "Print :RootshellDefaultAppGroup" "$SIGNED/Info.plist" 2>/dev/null || echo "-")
           KC_GRP=$(/usr/libexec/PlistBuddy -c "Print :RootshellKeychainAccessGroup" "$SIGNED/Info.plist" 2>/dev/null || echo "-")
+          FONT_COUNT=$(find "$FONTS_DIR/IosevkaTerm" -name 'IosevkaTerm-*.ttf' | wc -l | tr -d ' ')
 
           {
             echo "### Built Release \`$IPA_NAME\` ($IPA_SIZE)"
@@ -337,6 +519,7 @@ jobs:
             echo "| Component | Value |"
             echo "|---|---|"
             echo "| **Configuration** | \`$CONFIGURATION\` (Release archive, WMO \`-O\`, stripped) |"
+            echo "| **Default Font** | \`$DEFAULT_FONT_FAMILY\` (upstream \`v${IOSEVKA_VERSION}\`, \`${IOSEVKA_HINTING}\`, \`$FONT_COUNT\` TTFs; \`0xProto\`/\`FiraCode\`/\`GeistMono\` removed, \`SymbolsNerdFontMono\` kept) |"
             echo "| **Main App** | \`$APP_BID\` |"
             echo "| **VPN / HTTP Capture** | \`$VPN_BID\` |"
             echo "| **Live Activity Widget** | \`$WID_BID\` |"
@@ -389,5 +572,6 @@ jobs:
           else
             gh release create release-ios "dist/$IPA" -R "$GITHUB_REPOSITORY" \
               --title "rootshell release-ios" \
-              --notes "Optimized Release Xcode 27 / iOS 27 SDK build ($VER build $BNUM) with VPNTunnelExtension."
+              --notes "Optimized Release Xcode 27 / iOS 27 SDK build ($VER build $BNUM) with VPNTunnelExtension and Iosevka Term v34.9.2."
           fi
+```[cite: 8]
