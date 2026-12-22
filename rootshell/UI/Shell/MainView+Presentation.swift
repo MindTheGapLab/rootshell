@@ -186,6 +186,7 @@ extension MainView {
                     get: { showingTabSwitcher && !tabSidebarIsDocked },
                     set: { newValue in if !newValue { showingTabSwitcher = false } }
                 ),
+                leavesSideRailLive: showsDuoSideRail,
                 themeColors: sheetTheme.themeColors,
                 accentColor: sheetTheme.accentColor,
                 colorScheme: sheetTheme.colorScheme,
@@ -410,10 +411,10 @@ extension MainView {
                         challenge: entry.challenge,
                         sessionLabel: entry.sessionLabel,
                         onSubmit: { responses in
-                            respondToKeyboardInteractive(responses)
+                            respondToKeyboardInteractive(id: entry.id, responses: responses)
                         },
                         onCancel: {
-                            respondToKeyboardInteractive(nil)
+                            respondToKeyboardInteractive(id: entry.id, responses: nil)
                         },
                         authBannerStates: entry.authBannerStates
                     )

@@ -60,7 +60,6 @@ extension Ghostty.TerminalView: TerminalSessionControllerHost {
         let base = outputPipeline.makeSessionOutputSink(
             useOutputCoalescer: shouldUseOutputCoalescer,
             keepsReplaysWhole: isRexPane,
-            terminalUUID: uuid,
             noteGatewayInboundBytes: { [weak self] byteCount in
                 guard let self else { return }
                 let ownerKey = self.tmuxGatewayOwnerKey
@@ -177,6 +176,12 @@ extension Ghostty.TerminalView: TerminalSessionControllerHost {
         self.foregroundSessionDidBecomeReady()
 
         self.refreshTypingPrediction()
+
+        // A multiplexer that lost its connection with the old session can use
+        // this one now, rather than when its backoff runs out.
+        herdrController?.gatewayDidReconnect()
+        herdrCoreController?.gatewayDidReconnect()
+        RexController.controller(forGateway: uuid)?.linkDidReturn()
 
         #if targetEnvironment(macCatalyst)
         if let attachment = restoredLocalMultiplexerAttachment, attachment.isHerdrControl {

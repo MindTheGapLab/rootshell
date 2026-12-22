@@ -422,10 +422,46 @@ final class TabModel: Identifiable {
     var isSelectedInWindow: Bool = false
     var isDisplayedInWindow: Bool = false
 
+    // One authoritative tree for layout, commands and persistence. Readers
+    // interested only in pane membership needn't observe every divider tick.
+    @ObservationIgnored private var storedTree: SplitTree<SplitPaneView>
+
     var splitTree: SplitTree<SplitPaneView> {
-        didSet {
-            groupingRevision &+= 1
-            AgentAttentionCenter.shared.topologyDidChange()
+        get {
+            access(keyPath: \.splitTree)
+            return storedTree
+        }
+        set {
+            let heldLocalPanes = isHerdrWindow && storedTree.contains { $0 is any ConnectionPane }
+            withMutation(keyPath: \.splitTree) {
+                storedTree = newValue
+                groupingRevision &+= 1
+                AgentAttentionCenter.shared.topologyDidChange()
+            }
+            if heldLocalPanes, !newValue.contains(where: { $0 is any ConnectionPane }) {
+                HerdrController.controller(forTab: self)?.localPanesDidClose()
+            }
+        }
+    }
+
+    /// The content host observes both ordinary tree edits and live ratios.
+    var splitLayout: SplitTree<SplitPaneView> {
+        access(keyPath: \.splitLayout)
+        return splitTree
+    }
+
+    func resizeSplit(_ node: SplitTree<SplitPaneView>.Node, ratio: Double) {
+        // Several pan samples can arrive before UIKit lays out the divider
+        // again. Match its structure and preserve the latest child ratios.
+        guard let current = storedTree.divider(matching: node),
+              case .split(let split) = current, split.ratio != ratio else { return }
+        let resized = SplitTree<SplitPaneView>.Node.split(.init(
+            direction: split.direction, ratio: ratio, left: split.left, right: split.right))
+        do {
+            let updated = try storedTree.replace(node: current, with: resized)
+            withMutation(keyPath: \.splitLayout) { storedTree = updated }
+        } catch {
+            Ghostty.logger.error("Failed to resize split: \(error)")
         }
     }
 
@@ -580,10 +616,10 @@ final class TabModel: Identifiable {
         self.title = title
 
         if let paneView {
-            self.splitTree = SplitTree(view: paneView)
+            self.storedTree = SplitTree(view: paneView)
             self.focusedPane = paneView
         } else {
-            self.splitTree = SplitTree()
+            self.storedTree = SplitTree()
             self.focusedPane = nil
         }
 
@@ -605,7 +641,7 @@ final class TabModel: Identifiable {
          focusedPane: SplitPaneView?,
          windowId: String) {
         self.windowId = windowId
-        self.splitTree = splitTree
+        self.storedTree = splitTree
         // Order matters: this didSet fires during init and would overwrite the
         // saved title, so restore it afterwards and re-observe preserving it.
         self.focusedPane = focusedPane
@@ -1656,8 +1692,7 @@ final class TabsModel {
             effectiveIDs: effectiveIDs,
             groupOrder: order,
             groupTabIDs: buckets,
-            visibleIndexByID: Dictionary(visibleTabs.enumerated().map { ($1.id, $0) },
-                                         uniquingKeysWith: { first, _ in first }),
+            visibleIndexByID: Dictionary(firstWins: visibleTabs.enumerated().map { ($1.id, $0) }),
             groupPositionByID: groupPositionByID,
             gatewayOwnerIDs: gatewayOwnerIDs,
             availableGroups: resolvedGroups
@@ -2724,7 +2759,7 @@ final class TabsModel {
         let tabs = self.tabs
         if let cache = indexByIDCache { return cache[id] }
         // First occurrence wins, as `firstIndex` did.
-        let cache = Dictionary(tabs.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let cache = Dictionary(firstWins: tabs.enumerated().map { ($1.id, $0) })
         indexByIDCache = cache
         return cache[id]
     }

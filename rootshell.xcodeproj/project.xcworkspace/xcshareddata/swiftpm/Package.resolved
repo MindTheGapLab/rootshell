@@ -33,8 +33,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/kitknox/Citadel-rootshell.git",
       "state" : {
-        "revision" : "6e9786c1358ecc74eb8c970f4adccd5fc9aef527",
-        "version" : "0.12.17"
+        "revision" : "6ad0dd21d740436fab732c607748bfa6533c8e82",
+        "version" : "0.12.19"
       }
     },
     {
@@ -69,8 +69,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/kitknox/helix-rootshell.git",
       "state" : {
-        "revision" : "d2e25f22f32715a8deaf89233b50df671062193d",
-        "version" : "0.1.9"
+        "revision" : "13de887ebe0c3a8b00306122643f0d2008178e1d",
+        "version" : "0.1.10"
       }
     },
     {
@@ -78,8 +78,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/kitknox/ios_system-rootshell.git",
       "state" : {
-        "revision" : "fe804ab91f850a576f5bff6f14e663ef2951495a",
-        "version" : "0.1.7"
+        "revision" : "167410695086d8678618511a7c5ca48bf0cf322b",
+        "version" : "0.1.8"
       }
     },
     {
@@ -105,8 +105,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/kitknox/jq-rootshell.git",
       "state" : {
-        "revision" : "4dd587579a74b3eddd8b4b3f7bf51afc52d45a92",
-        "version" : "0.1.1"
+        "revision" : "6622705b010462b4335bd619a0fc96513353e7f4",
+        "version" : "0.1.2"
       }
     },
     {
@@ -141,8 +141,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/kitknox/network_ios-rootshell.git",
       "state" : {
-        "revision" : "2185fc1b4a880d790182602a680da8663bd2ea31",
-        "version" : "0.4.1"
+        "revision" : "f9cc231a1e4a3c1fe47af094d44b17cf5bac3572",
+        "version" : "0.4.2"
       }
     },
     {
@@ -428,8 +428,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/kitknox/xz_ios-rootshell.git",
       "state" : {
-        "revision" : "765c0e6c7b6e3d5bdb599ed376e36e8dad963693",
-        "version" : "0.1.2"
+        "revision" : "dd173217100dad9efd547b6035370e97b11257a2",
+        "version" : "0.1.3"
       }
     },
     {

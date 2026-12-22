@@ -625,6 +625,7 @@ extension Ghostty {
         /// The font size a Rex pane is drawn at while another client sizes
         /// its block larger than the pane shows at its own. Nil: its own.
         var rexFitFontSize: Double?
+        var rexPinnedMetrics = RexGridPolicy.PinnedMetrics()
         /// A size found too large for a grid in a slot: growing back stops
         /// short of it, so rounding of the cell size cannot swing the size.
         var rexFitCeiling: (cols: Int, rows: Int, slot: CGSize, size: Double)?
@@ -2078,12 +2079,10 @@ extension Ghostty {
             cleanup(reason: .userClose)
         }
 
-        /// Re-home overlay child view controllers (the SSH auth-banner card)
-        /// under the destination window's controller before the split tree
-        /// inserts this pane — a live card mid-auth must not keep a child-VC
-        /// relationship with the old window after a tab transfer.
+        /// Re-home the banners' child view controllers under the destination
+        /// window's controller before the split tree inserts this pane.
         override func prepareForAttachment(to parentViewController: UIViewController?) -> Bool {
-            enclosingTerminalScrollView?.refreshAuthBannerParentViewController(parentViewController)
+            enclosingTerminalScrollView?.refreshBannerParentViewControllers(parentViewController)
             return true
         }
 
