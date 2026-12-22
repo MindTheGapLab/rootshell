@@ -54,6 +54,7 @@ enum SettingsSearchDestination: String, Hashable, CaseIterable {
     case localShell
     case ipGeolocation
     case sshKeys
+    case yubiKey
     case gpgKeys
     case savedPasswords
     case knownHosts
@@ -202,7 +203,7 @@ extension SettingsSearchDestination {
                  systemImage: "sidebar.left", keywords: ["switcher", "sidebar", "translucent", "title lines"])
         case .windowPanes:
             Meta(section: .appearance, title: String(localized: "Panes & Padding"), systemImage: "rectangle.split.2x1",
-                 keywords: ["split", "panes", "padding", "margins", "rounded", "border", "remote ports"])
+                 keywords: ["split", "panes", "padding", "margins", "rounded", "border"])
         case .windowDisplay:
             Meta(section: .appearance, title: String(localized: "Display"), systemImage: "sun.max",
                  keywords: ["full screen", "always on", "brightness", "hdr", "edr", "home indicator"])
@@ -298,6 +299,9 @@ extension SettingsSearchDestination {
         case .sshKeys:
             Meta(section: .connections, title: String(localized: "SSH Keys"), systemImage: "key",
                  keywords: ["public key", "private key", "agent"])
+        case .yubiKey:
+            Meta(section: .connections, title: String(localized: "YubiKey"), systemImage: "key.viewfinder",
+                 keywords: ["hardware key", "piv", "nfc", "smart card", "usb-c", "pin", "slot"])
         case .gpgKeys:
             Meta(section: .connections, title: String(localized: "GPG Keys"), systemImage: "lock.shield",
                  keywords: ["gpg", "pgp", "openpgp", "import", "signing", "git commit signing", "export"])
@@ -757,6 +761,9 @@ struct SettingsSearchEntry: Identifiable, Hashable {
                 keywords: ["split panes", "border", "border color", "focus"]),
             row("window-rounded-panes", String(localized: "Rounded Panes"), in: .windowPanes,
                 keywords: ["rounded", "corners", "cards", "gap", "split panes", "sidebar"]),
+            row("window-remote-ports", String(localized: "Show Remote Ports"), in: .windowPanes, icon: "globe",
+                keywords: ["remote ports", "port forwarding", "port fowarding", "listening ports", "tcp",
+                           "terminal", "globe", "overlay", "button", "icon", "bottom right"]),
             row("window-full-screen", String(localized: "Full Screen"), in: .windowDisplay,
                 keywords: ["status bar", "immersive"], available: isTouch),
             row("window-always-on", String(localized: "Always On Display"), in: .windowDisplay,
@@ -1033,8 +1040,6 @@ struct SettingsSearchEntry: Identifiable, Hashable {
                 keywords: ["notification detail", "prompt", "command notifications"]),
 
             // MARK: SSH Keys
-            row("ssh-yubikey", String(localized: "YubiKey"), in: .sshKeys, icon: "key.viewfinder",
-                keywords: ["hardware key", "piv", "nfc", "smart card", "usb-c"]),
             row("ssh-generate-key", String(localized: "Generate New Key"), in: .sshKeys, icon: "wand.and.stars",
                 keywords: ["ed25519", "rsa", "ecdsa", "generate", "secure enclave"]),
             row("ssh-import-key", String(localized: "Import Existing Key"), in: .sshKeys, icon: "square.and.arrow.down",
@@ -1423,6 +1428,8 @@ func settingsSearchDestinationView(for destination: SettingsSearchDestination) -
         GeoProviderSettingsView()
     case .sshKeys:
         SSHKeyManagementView()
+    case .yubiKey:
+        YubiKeyManagementView()
     case .gpgKeys:
         GPGKeyManagementView()
     case .savedPasswords:
