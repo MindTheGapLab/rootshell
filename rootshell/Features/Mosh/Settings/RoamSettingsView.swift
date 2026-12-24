@@ -94,6 +94,7 @@ struct RoamSettingsView: View {
 
                 NavigationLink {
                     MoshHolePunchGuideView()
+                        .settingsCloseItem()
                 } label: {
                     Label("Hole-Punch Setup Guide", systemImage: "questionmark.circle")
                 }
@@ -159,6 +160,7 @@ struct RoamSettingsView: View {
 
                 NavigationLink {
                     TsshdSetupGuideView()
+                        .settingsCloseItem()
                 } label: {
                     Label("tsshd Setup Guide", systemImage: "questionmark.circle")
                 }
@@ -179,6 +181,7 @@ struct RoamSettingsView: View {
 
                 NavigationLink {
                     MPTCPSetupGuideView()
+                        .settingsCloseItem()
                 } label: {
                     Label("Server Setup Guide", systemImage: "questionmark.circle")
                 }
@@ -246,7 +249,7 @@ struct RoamSettingsView: View {
         if keepPendingInput {
             return String(localized: "Typed input is queued while tssh is offline and delivered after reconnect.", comment: "tssh keep pending input enabled footer")
         }
-        return String(localized: "Typed input while tssh is offline is discarded by default to avoid replaying stale commands.", comment: "tssh keep pending input disabled footer")
+        return String(localized: "Typed input is discarded once tssh has heard nothing from the server for 3 seconds, which a weak connection can cause while you type.", comment: "tssh keep pending input disabled footer")
     }
 
     private var resolvedPortMin: Int {
