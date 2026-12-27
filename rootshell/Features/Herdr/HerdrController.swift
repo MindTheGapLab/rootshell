@@ -54,7 +54,7 @@ final class HerdrController {
 
     let gatewayUUID: UUID
     private(set) weak var gateway: Ghostty.TerminalView?
-    private weak var weakTabsModel: TabsModel?
+    private(set) weak var weakTabsModel: TabsModel?
     var tabsModel: TabsModel {
         guard let model = weakTabsModel else {
             preconditionFailure("HerdrController.tabsModel accessed after its TabsModel was released")
@@ -77,6 +77,8 @@ final class HerdrController {
     private(set) var streamGeneration = UUID()
     var topologyRefreshTask: Task<Void, Never>?
     var topologyRefreshWanted = false
+    /// `tab.created` arrived before this stream's snapshot was applied.
+    private var tabCreatedWhileOpening = false
     private(set) var bootId: String?
     private(set) var serverVersion: String?
     private(set) var serverPid: Int?
@@ -251,6 +253,8 @@ final class HerdrController {
     var subscribedAgentPanes = Set<String>()
     var focusWatchdog: Task<Void, Never>?
     var gatewayTabID: UUID?
+
+    private(set) lazy var link = MultiplexerLinkMonitor(gatewayUUID: gatewayUUID) { "herdr" }
 
     // MARK: - Lifecycle
 
@@ -477,6 +481,7 @@ final class HerdrController {
             let generation = UUID()
             resetPushRouteIdentity()
             streamGeneration = generation
+            tabCreatedWhileOpening = false
             let router = HerdrOutputRouter()
             self.router = router
             let gatewayUUID = self.gatewayUUID
@@ -587,10 +592,13 @@ final class HerdrController {
                 takeoverRequested.removeAll()
                 Self.logger.info("herdr server restarted (boot \(previousBoot) -> \(opened.boot_id)); rebuilding")
             }
+            if resolveDuplicateGateways() { return }
             isActive = true
             connectionError = nil
+            link.confirm()
             refreshPushRouteIdentity()
             applySnapshot(snapshot, preservingAgentUpdatesAfter: statusRevision, directoryToken: directoryToken)
+            if tabCreatedWhileOpening { refreshTopology() }
             subscribeAgentStatus()
             // Optional additions must not make an older control server fail
             // its otherwise compatible topology subscription handshake.
@@ -766,8 +774,9 @@ final class HerdrController {
             stop()
             return
         }
+        link.suspect(.reconnecting)
         reconnectAttempt += 1
-        let delay = min(30.0, pow(2.0, Double(min(reconnectAttempt, 5))))
+        let delay = min(30.0, pow(2.0, Double(min(reconnectAttempt, 6) - 1)))
         Self.logger.info("herdr control reconnect in \(delay)s (attempt \(self.reconnectAttempt))")
         reconnectTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
@@ -780,6 +789,19 @@ final class HerdrController {
             }
             self.connect()
         }
+    }
+
+    /// The gateway's session was replaced and is ready to carry the stream.
+    func gatewayDidReconnect() {
+        guard !didEnd, mode == .raw, channel == nil else { return }
+        reconnectNow()
+    }
+
+    private func reconnectNow() {
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        reconnectAttempt = 0
+        connect()
     }
 
     /// The app came back to the foreground: verify the stream is alive.
@@ -797,10 +819,9 @@ final class HerdrController {
             }
             return
         }
-        if channel == nil {
-            reconnectTask?.cancel()
-            reconnectTask = nil
-            connect()
+        guard let channel else {
+            link.suspect(.reconnecting, resuming: true)
+            reconnectNow()
             return
         }
         for terminalId in attachIds.keys {
@@ -811,21 +832,17 @@ final class HerdrController {
         // An idle application's last title may have arrived while Ghostty's
         // background gate discarded callbacks, with no further OSC to replay.
         refreshTopology()
-        Task { [weak self] in
-            guard let self, let channel = self.channel else { return }
-            // Each retry waits out a full timeout. A new background cycle
-            // hands the stream back to the health ping. Not the Ghostty
-            // atomic: it stays set until the foreground drain finishes.
-            while self.channel === channel, UIApplication.shared.applicationState != .background {
-                do {
-                    try await channel.request("ping", HerdrControl.EmptyParams(), timeout: .seconds(5))
-                    return
-                } catch {
-                    guard self.channel === channel else { return }
-                    if self.pingTimedOutDuringTransportOutage(error) { continue }
-                    await self.streamDidFail(channel, error: error)
-                    return
-                }
+        // Each retry waits out a full timeout. A new background cycle hands
+        // the stream back to the health ping.
+        link.verify(isCurrent: { [weak self] in self?.isActive == true && self?.channel === channel }) { [weak self] in
+            do {
+                try await channel.request("ping", HerdrControl.EmptyParams(), timeout: .seconds(5))
+                return .answered
+            } catch {
+                guard let self, self.channel === channel else { return .lost }
+                if self.pingTimedOutDuringTransportOutage(error) { return .waiting }
+                await self.streamDidFail(channel, error: error)
+                return .lost
             }
         }
     }
@@ -863,7 +880,7 @@ final class HerdrController {
         gatewayTabID.flatMap { tabsModel.tab(withID: $0) }?.isHiddenTmuxWindow == true
     }
 
-    private var firstVisibleWindowTab: TabModel? {
+    var firstVisibleWindowTab: TabModel? {
         let mine = Set(tabs.values.map(\.id))
         return tabsModel.tabs.first { mine.contains($0.id) && !$0.isHiddenTmuxWindow }
     }
@@ -919,6 +936,7 @@ final class HerdrController {
         guard !didEnd else { return }
         didEnd = true
         isActive = false
+        link.confirm()
         weakTabsModel?.finishHerdrRestore(owner: gatewayUUID)
         cancelNewTabRequests()
         healthTask?.cancel()
@@ -1135,6 +1153,12 @@ final class HerdrController {
         case .paneMoved(let moved):
             paneDidMove(moved)
         case .tabCreated(let tab):
+            // Until the snapshot settles which gateway keeps the session, a tab
+            // here could double one another gateway already shows.
+            guard isActive else {
+                tabCreatedWhileOpening = true
+                break
+            }
             ensureTab(tab)
             reorderTabs()
             refreshTopology()

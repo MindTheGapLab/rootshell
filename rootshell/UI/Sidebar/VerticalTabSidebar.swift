@@ -259,6 +259,9 @@ struct VerticalTabSidebar: View {
     /// Docked only: clearance for the keyboard or toolbar, since the sidebar
     /// ignores the keyboard safe area (see MainView.dockedSidebarBottomClearance).
     var dockedBottomClearance = DockedClearance()
+    /// What the window's side rail (iPhone Duo) already offers; the header leaves it out.
+    enum RailActions { case none, newTabAndSettings, all }
+    var railActions = RailActions.none
     /// iPad/Catalyst only.
     let canPin: Bool
     let isPinned: Bool
@@ -368,9 +371,10 @@ struct VerticalTabSidebar: View {
 
     @State private var showingAppearance = false
 
-    /// Duplicates the top bar's actions only when it is hidden or obscured (iPhone).
+    /// Duplicates the top bar's actions only when it is hidden or obscured (iPhone),
+    /// unless the side rail carries them.
     private var showsHeaderActionButtons: Bool {
-        tabBarHidden || usesCompactLayout
+        railActions != .all && (tabBarHidden || usesCompactLayout)
     }
 
     /// Rendering only; detection has its own toggle. (id=agent-attention)
@@ -510,7 +514,8 @@ struct VerticalTabSidebar: View {
             case .groupHeader:
                 return .none
             case .flat:
-                return .local
+                // A hidden Rex server has no place among the visible tabs.
+                return tab.isHiddenTmuxWindow && tab.rexGatewayUUID != nil ? .none : .local
             case .gatewayHeader, .pane, .hiddenHeader, .hiddenWindowRow, .projectHeader,
                     .herdrWorkspaceHeader, .herdrCoreTerminal:
                 return .none
@@ -575,8 +580,19 @@ struct VerticalTabSidebar: View {
 
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
-                header
-                searchField(rows: rows, proxy: proxy)
+                if searchRowHoldsHeader {
+                    HStack(spacing: 4) {
+                        searchField(rows: rows, proxy: proxy)
+                        headerToggleButtons
+                    }
+                    .padding(.trailing, 16)
+                    .padding(.top, 8)
+                    .contentShape(Rectangle())
+                    .gesture(dismissDragGesture(minimumDistance: 10))
+                } else {
+                    header
+                    searchField(rows: rows, proxy: proxy)
+                }
                 agentSummaryBar
 
                 Divider()
@@ -856,19 +872,30 @@ struct VerticalTabSidebar: View {
         }
     }
 
+    /// The phone panel's Close is in the side rail, so the grabber and the
+    /// header's own row go; its toggles join the search row.
+    private var searchRowHoldsHeader: Bool {
+        usesCompactLayout && !isDocked && railActions == .all
+    }
+
+    @ViewBuilder
+    private var headerToggleButtons: some View {
+        headerButton(tabBarHidden ? "eye.slash" : "eye", help: "Show or hide the top tab bar") {
+            NotificationCenter.default.post(name: .toggleTabBar, object: nil)
+        }
+
+        headerButton("textformat.size", help: "Text size, button size and row layout") {
+            showingAppearance = true
+        }
+        // UIKit-presented for the reason `AnchoredUsagePopover` gives.
+        .background(AnchoredUsagePopover(isPresented: $showingAppearance) {
+            SidebarAppearancePopover()
+        })
+    }
+
     private var headerRow: some View {
         HStack(spacing: 4) {
-            headerButton(tabBarHidden ? "eye.slash" : "eye", help: "Show or hide the top tab bar") {
-                NotificationCenter.default.post(name: .toggleTabBar, object: nil)
-            }
-
-            headerButton("textformat.size", help: "Text size, button size and row layout") {
-                showingAppearance = true
-            }
-            // UIKit-presented for the reason `AnchoredUsagePopover` gives.
-            .background(AnchoredUsagePopover(isPresented: $showingAppearance) {
-                SidebarAppearancePopover()
-            })
+            headerToggleButtons
 
             if canPin {
                 headerButton(
@@ -884,20 +911,26 @@ struct VerticalTabSidebar: View {
                 .layoutPriority(-1)
 
             if showsHeaderActionButtons {
-                headerButton("gearshape", action: onOpenSettings)
+                if railActions == .none {
+                    headerButton("gearshape", action: onOpenSettings)
+                }
 
                 // Vertical-tabs-only users have no tab bar band to pull down.
                 headerButton("rectangle.grid.2x2", help: "Tab Exposé", action: onExposeRequested)
 
-                headerButton("plus", action: onNewTab)
-                    .background {
-                        if let previewAnchors {
-                            TabHoverPreviewAnchor(tabID: nil, source: .sidebar, registry: previewAnchors)
+                if railActions == .none {
+                    headerButton("plus", action: onNewTab)
+                        .background {
+                            if let previewAnchors {
+                                TabHoverPreviewAnchor(tabID: nil, source: .sidebar, registry: previewAnchors)
+                            }
                         }
-                    }
+                }
             }
 
-            headerButton("xmark", action: onDismiss)
+            if railActions != .all {
+                headerButton("xmark", action: onDismiss)
+            }
         }
         .padding(.leading, 16)
         // List inset + row inset, to share the rows' trailing rail.
@@ -1745,8 +1778,10 @@ struct VerticalTabSidebar: View {
         // Sorted rows are out of model order, so only section headers drag.
         if projectGroupingActive {
             switch row.kind {
-            case .projectHeader, .flat, .windowRow:
+            case .projectHeader, .windowRow:
                 return true
+            case .flat:
+                return row.isDraggable
             case .groupHeader, .gatewayHeader, .pane, .hiddenHeader,
                     .hiddenWindowRow, .herdrWorkspaceHeader, .herdrCoreTerminal:
                 return false
@@ -2882,6 +2917,14 @@ struct VerticalTabSidebar: View {
         guard searchText.isEmpty else { return rows }
         let sections = tabsModel.projectSections
         guard sections.contains(where: { !$0.id.isOther }) else { return rows }
+        // Sections hold visible tabs only, and a hidden Rex server has no
+        // other row in this mode.
+        func serverRow(_ tab: TabModel, indent: Int) -> SidebarRow {
+            SidebarRow(tab: tab, kind: .flat, flatIndex: tabsModel.index(of: tab.id) ?? 0, indentLevel: indent)
+        }
+        var hiddenServers = tabsModel.tabs.filter {
+            $0.isHiddenTmuxWindow && !$0.isRexWindow && RexController.controller(forTab: $0) != nil
+        }
         var result: [SidebarRow] = []
         for project in sections {
             var sectionRows: [SidebarRow] = []
@@ -2916,6 +2959,10 @@ struct VerticalTabSidebar: View {
                 }
             }
 
+            let servers = hiddenServers.filter { tabsModel.primaryProjectGroupID(for: $0) == project.id }
+            hiddenServers.removeAll { server in servers.contains { $0 === server } }
+            sectionRows += servers.map { serverRow($0, indent: 1) }
+
             guard let carrier = sectionRows.first else { continue }
             let key = project.id.rawValue
             let collapsed = collapsedProjects.contains(key)
@@ -2932,7 +2979,7 @@ struct VerticalTabSidebar: View {
                     flatIndex: carrier.flatIndex))
             if !collapsed { result.append(contentsOf: sectionRows) }
         }
-        return result
+        return result + hiddenServers.map { serverRow($0, indent: 0) }
     }
 
     private static func sectionRollup(_ rows: [SidebarRow]) -> AgentAttentionStatus? {
@@ -3455,9 +3502,8 @@ struct VerticalTabSidebar: View {
         var listed = Set<UUID>()
         if let controller = HerdrCoreController.controller(forGateway: ownerID) {
             let openTabs = Dictionary(
-                tabs.filter { $0.isHerdrCoreWindow && $0.owningGatewayTerminalUUID == ownerID }
-                    .compactMap { tab in tab.herdrCoreAddress.map { ($0, tab) } },
-                uniquingKeysWith: { first, _ in first })
+                firstWins: tabs.filter { $0.isHerdrCoreWindow && $0.owningGatewayTerminalUUID == ownerID }
+                    .compactMap { tab in tab.herdrCoreAddress.map { ($0, tab) } })
             // Live only: Open and Keep have no meaning for a finished program.
             for row in controller.rows where row.terminal.isLive {
                 let depth = 1 + min(row.depth, 4)

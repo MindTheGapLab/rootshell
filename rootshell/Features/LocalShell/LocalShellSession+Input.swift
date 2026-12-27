@@ -5,31 +5,25 @@ import Foundation
 extension LocalShellSession {
     /// Process input from user
     func processInput(_ text: String) {
-        // Handle escape sequences first
-        if escapeBuffer.isEmpty && text.hasPrefix("\u{1b}") {
-            // Start of escape sequence
-            escapeBuffer = text
-            checkEscapeSequence()
-            return
-        } else if !escapeBuffer.isEmpty {
-            // If new escape starts while buffer has incomplete sequence, reset
-            if text.hasPrefix("\u{1b}") {
-                escapeBuffer = text
-            } else {
-                escapeBuffer += text
+        keyDecoder.keys(in: text).forEachInputRun(insert: insertPrintableText) { key in
+            switch key {
+            case .character(let char): handleControlCharacter(char)
+            case .up: handleArrowUp()
+            case .down: handleArrowDown()
+            case .left: handleArrowLeft()
+            case .right: handleArrowRight()
+            case .home: handleCtrlA()
+            case .end: handleCtrlE()
+            case .delete: handleDelete()
+            case .wordLeft: handleWordLeft()
+            case .wordRight: handleWordRight()
+            case .deleteWordBackward: handleCtrlW()
             }
-            checkEscapeSequence()
-            return
-        }
-
-        // Regular character processing
-        for char in text {
-            handleCharacterInput(char)
         }
     }
 
-    /// Handle a single character
-    private func handleCharacterInput(_ char: Character) {
+    /// Handle a control character or ignored whitespace
+    private func handleControlCharacter(_ char: Character) {
         let scalar = char.unicodeScalars.first?.value ?? 0
 
         switch scalar {
@@ -72,76 +66,8 @@ extension LocalShellSession {
         case 0x0E:  // Ctrl-N (next in history)
             handleArrowDown()
 
-        case 0x1B:  // ESC - start of escape sequence
-            // Buffer it for next input
-            escapeBuffer = "\u{1b}"
-
         default:
-            if !char.isNewline && (char == " " || (!char.isWhitespace && scalar >= 0x20 && scalar != 0x7F)) {
-                insertCharacter(char)
-            }
-        }
-    }
-
-    /// Check escape sequence buffer for complete sequences
-    private func checkEscapeSequence() {
-        // Arrow keys: ESC[A (up), ESC[B (down), ESC[C (right), ESC[D (left)
-        if escapeBuffer == "\u{1b}[A" {
-            handleArrowUp()
-            escapeBuffer = ""
-        } else if escapeBuffer == "\u{1b}[B" {
-            handleArrowDown()
-            escapeBuffer = ""
-        } else if escapeBuffer == "\u{1b}[C" {
-            handleArrowRight()
-            escapeBuffer = ""
-        } else if escapeBuffer == "\u{1b}[D" {
-            handleArrowLeft()
-            escapeBuffer = ""
-        // SS3 format (application cursor key mode - DECCKM)
-        } else if escapeBuffer == "\u{1b}OA" {
-            handleArrowUp()
-            escapeBuffer = ""
-        } else if escapeBuffer == "\u{1b}OB" {
-            handleArrowDown()
-            escapeBuffer = ""
-        } else if escapeBuffer == "\u{1b}OC" {
-            handleArrowRight()
-            escapeBuffer = ""
-        } else if escapeBuffer == "\u{1b}OD" {
-            handleArrowLeft()
-            escapeBuffer = ""
-        } else if escapeBuffer == "\u{1b}[H" || escapeBuffer == "\u{1b}[1~" {
-            // Home key
-            handleCtrlA()
-            escapeBuffer = ""
-        } else if escapeBuffer == "\u{1b}[F" || escapeBuffer == "\u{1b}[4~" {
-            // End key
-            handleCtrlE()
-            escapeBuffer = ""
-        } else if escapeBuffer == "\u{1b}[3~" {
-            // Delete key
-            handleDelete()
-            escapeBuffer = ""
-        } else if escapeBuffer == "\u{1b}b" {
-            // ESC+b - word left (Meta-b / CMD+Left)
-            handleWordLeft()
-            escapeBuffer = ""
-        } else if escapeBuffer == "\u{1b}f" {
-            // ESC+f - word right (Meta-f / CMD+Right)
-            handleWordRight()
-            escapeBuffer = ""
-        } else if escapeBuffer == "\u{1b}\u{7f}" {
-            // ESC+DEL - delete word backward (Option+Delete)
-            handleCtrlW()
-            escapeBuffer = ""
-        } else if escapeBuffer.count >= 3 {
-            // Unknown sequence — check if it could still be a valid prefix
-            let knownPrefixes = ["\u{1b}[", "\u{1b}O", "\u{1b}b", "\u{1b}f"]
-            let couldBeValid = knownPrefixes.contains(where: { escapeBuffer.hasPrefix($0) })
-            if !couldBeValid || escapeBuffer.count > 10 {
-                escapeBuffer = ""
-            }
+            break
         }
     }
 
@@ -251,11 +177,6 @@ extension LocalShellSession {
 
     func handleCommandSubmission(_ command: String, alreadyExpanded: Bool = false, alreadyAliasExpanded: Bool = false) {
         if !alreadyExpanded {
-            // Fresh classification per top-level command (settings can change)
-            if !alreadyAliasExpanded {
-                gitClassificationLock.withLock { gitClassificationCache.removeAll() }
-            }
-
             // Apply transient prompt: replace the full prompt with a simplified version
             if !alreadyAliasExpanded {
                 applyTransientPrompt(command: command)
@@ -284,7 +205,12 @@ extension LocalShellSession {
             // redirections, pre-command assignments) fall through to the full
             // interpreter, which handles them natively.
             let trimmedForExpansion = command.trimmingCharacters(in: .whitespaces)
-            if Self.commandHasShellExpansion(trimmedForExpansion) {
+            #if os(iOS)
+            let expandEditor = trimmedForExpansion.split(whereSeparator: \.isWhitespace).first == "nvim" && NeovimCommand.available
+            #else
+            let expandEditor = false
+            #endif
+            if expandEditor || Self.commandHasShellExpansion(trimmedForExpansion) {
                 // Block line-editor input while substitutions run — matches
                 // the other interpreter-backed paths (see executeInteractiveScript).
                 sessionMode = .scriptRunning
@@ -312,13 +238,19 @@ extension LocalShellSession {
             return
         }
 
-        // Route ssh commands to SSH protocol
-        if lowerCommand.hasPrefix("ssh ") || lowerCommand == "ssh" {
+        let program = lowerCommand.prefix(while: { !$0.isWhitespace })
+        #if !CHINA_BUILD
+        if (program == "ssh" || program == "scp") && Self.commandContainsUnquotedShellOperator(trimmedCommand) {
+            executeInteractiveScript(trimmedCommand)
+            return
+        }
+        #endif
+        if program == "ssh" {
             handleSSHCommand(trimmedCommand)
             return
         }
 
-        if lowerCommand.hasPrefix("scp ") || lowerCommand == "scp" {
+        if program == "scp" {
             handleSCPCommand(trimmedCommand)
             return
         }
@@ -995,7 +927,7 @@ extension LocalShellSession {
         }
     }
 
-    private func insertCharacter(_ char: Character) {
+    private func insertPrintableText(_ run: [Character]) {
         // Stop history navigation when user starts typing
         historyManager.stopNavigation()
         generalCompletionState = .idle
@@ -1008,7 +940,7 @@ extension LocalShellSession {
         trzszCompletion.reset()
         sshCopyIDCompletion.reset()
 
-        lineEditor.insertText(String(char))
+        lineEditor.insertInputRun(run)
 
         // Update ghost text for SSH command completion
         updateGhostText()
@@ -1204,7 +1136,7 @@ extension LocalShellSession {
 
     /// Detect POSIX command substitution (`$(...)`, backticks) or parameter
     /// expansion (`$VAR`, `${VAR}`, `$@`, `$?`, etc.) that ios_system won't
-    /// expand, or a `~name` bookmark tilde that native handlers can't resolve.
+    /// expand, or a tilde that the command's native handler can't resolve.
     /// Honours single-quote, double-quote, and backslash context so
     /// that `echo '$(date)'`, `echo '$VAR'`, and `echo \$VAR` are treated as
     /// literal.
@@ -1214,6 +1146,7 @@ extension LocalShellSession {
         // `sh -c … ~work` needs the expansion too: the plain sh route passes it literally.
         let nativeRouted = nativeRoutedCommandNames.contains(firstWord.lowercased())
             || firstWord == "sh" || firstWord == "bash"
+        let expandsHome = homeExpandedCommandNames.contains(firstWord.lowercased())
         var i = 0
         var inSingleQuote = false
         var inDoubleQuote = false
@@ -1240,14 +1173,16 @@ extension LocalShellSession {
             }
             if c == "`" { return true }
             // ~name (a bookmark): ios_system expands it itself, but native
-            // handlers resolve ~ through Foundation, and ios_system splits
-            // ~"My Folder" at the space. Only those two need the interpreter;
-            // bare ~ and ~/ work everywhere.
-            if c == "~", !inDoubleQuote, i + 1 < scalars.count,
-               !"/ \t;|&)<>".unicodeScalars.contains(scalars[i + 1]),
-               i == 0 || scalars[i - 1] == " " || scalars[i - 1] == "\t",
-               nativeRouted || scalars[i + 1] == "\"" || scalars[i + 1] == "'" {
-                return true
+            // handlers don't, and ios_system splits ~"My Folder" at the space.
+            // Bare ~ and ~/ only matter to the native commands that take local
+            // paths; ssh must pass them to the server.
+            if c == "~", !inDoubleQuote,
+               i == 0 || scalars[i - 1] == " " || scalars[i - 1] == "\t" {
+                let next = i + 1 < scalars.count ? scalars[i + 1] : " "
+                let isHome = "/ \t;|&)<>".unicodeScalars.contains(next)
+                if isHome ? expandsHome : (nativeRouted || next == "\"" || next == "'") {
+                    return true
+                }
             }
             if c == "$", i + 1 < scalars.count {
                 let next = scalars[i + 1]
@@ -1307,7 +1242,7 @@ extension LocalShellSession {
             return
         }
 
-        let interpreter = makeRoutingExpansionInterpreter()
+        let interpreter = makeTerminalInterpreter(environment: sharedShellEnvironment)
 
         // Publish the throwaway interpreter so Ctrl-C and prompt suppression
         // see it while expansion is running. Swift's unstructured `Task { @MainActor }`
@@ -1383,6 +1318,22 @@ extension LocalShellSession {
         // expanded command name resolves to one, we MUST NOT route to ios_system
         // via a rebuilt string (it would become "command not found").
         let resolvesToFunction = sharedShellEnvironment.getFunction(commandName) != nil
+        #if os(iOS)
+        if !resolvesToFunction, commandName == "nvim", NeovimCommand.available {
+            Task { @MainActor [weak self] in
+                await publishedThrowaway.value
+                guard let self, self.isRunning else { return }
+                self.activeShellInterpreter = nil
+                self.sessionMode = .localShell
+                self.scriptCancellationToken.reset()
+                self.onTitleChange?(String(command.prefix(30)))
+                self.commandQueue.async { [weak self] in
+                    self?.runExternalCommand(command, editorArguments: argv)
+                }
+            }
+            return
+        }
+        #endif
 
         // Non-native commands (shell functions, ios_system externals, builtins)
         // are safely handled by the full interpreter, which dispatches builtins
@@ -1404,6 +1355,23 @@ extension LocalShellSession {
             return
         }
 
+        // Preserve shell-expanded arguments verbatim, including mixed quotes.
+        if ["ssh", "scp"].contains(commandName.lowercased()) {
+            Task { @MainActor [weak self] in
+                await publishedThrowaway.value
+                guard let self, self.isRunning else { return }
+                self.activeShellInterpreter = nil
+                self.sessionMode = .localShell
+                self.scriptCancellationToken.reset()
+                if commandName.lowercased() == "ssh" {
+                    self.handleSSHCommand(SSHCommandParser.parse(argv: argv))
+                } else {
+                    self.handleSCPCommand(SCPCommandParser.parse(argv: argv))
+                }
+            }
+            return
+        }
+
         // git needs argv-based dispatch end-to-end: the top-level git router
         // uses naive space splitting in `gitCommandNeedsInterception` and
         // `prepareGitForIOSSystem`, which mis-tokenises rebuilt strings that
@@ -1415,7 +1383,7 @@ extension LocalShellSession {
             return
         }
 
-        // Rebuild a command string the native tokenisers (SSHCommandParser,
+        // Rebuild a command string the native tokenisers (MoshCommandParser,
         // PingCommandParser, etc.) will round-trip. They understand naive
         // whole-token `'...'` and `"..."` quoting but NOT POSIX `'\''` escapes
         // or backslash escapes, so we can't use `shellEscape` here.
@@ -1527,7 +1495,7 @@ extension LocalShellSession {
     /// Rebuild an expanded argv into a command string the native-handler
     /// tokenisers can re-tokenise. The session's native parsers fall into two
     /// dialects:
-    ///   - Naive (SSHCommandParser, PingCommandParser, …): whole-token quote
+    ///   - Naive (MoshCommandParser, PingCommandParser, …): whole-token quote
     ///     pairs, no escape sequences anywhere.
     ///   - Escaping (GitCommandParser, CrocCommandParser): `\` is an escape
     ///     *outside* single quotes, including inside `"..."`.
@@ -1595,6 +1563,9 @@ extension LocalShellSession {
         "rex"
     ]).union(vpnCommandNames)
 
+    /// Native commands that take local paths and leave `~` to the shell.
+    nonisolated static let homeExpandedCommandNames: Set<String> = ["scp", "croc", "imgcat", "git"]
+
     /// China builds exclude the vpn command source file.
     #if CHINA_BUILD
     nonisolated private static let vpnCommandNames: Set<String> = []
@@ -1651,7 +1622,7 @@ extension LocalShellSession {
 
     /// Subcommands that route through `git-pager` for auto-paging when the output
     /// would otherwise go to the terminal.
-    nonisolated static let gitPagedSubcommands: Set<String> = ["diff", "log", "blame", "reflog"]
+    nonisolated static let gitPagedSubcommands: Set<String> = ["diff", "log", "blame", "reflog", "show"]
 
     /// argv-based twin of `LocalShellSession+Git.prepareGitForIOSSystem`.
     /// Injects `--color=always` (unless the user already specified a colour
@@ -1677,31 +1648,8 @@ extension LocalShellSession {
             token == "--progress" || token == "--no-progress" || token == "-q" || token == "--quiet"
         }
 
-        var subcommand: String?
-        var subcommandIndex: Int?
-        var idx = 1
-        while idx < argv.count {
-            let token = argv[idx]
-            if token == "-C" || token == "--git-dir" {
-                idx += 2
-                continue
-            }
-            if token == "--no-pager" || token.hasPrefix("--color") || token == "--no-color" {
-                idx += 1
-                continue
-            }
-            if token.hasPrefix("--") {
-                idx += 1
-                continue
-            }
-            if token.hasPrefix("-") && token.count > 1 {
-                idx += 1
-                continue
-            }
-            subcommand = token
-            subcommandIndex = idx
-            break
-        }
+        let subcommandIndex = GitCommandParser.subcommandIndex(in: argv)
+        let subcommand = subcommandIndex.map { argv[$0] }
 
         var workingArgv = argv
         if !hasPipeOrRedirect,
@@ -1717,7 +1665,7 @@ extension LocalShellSession {
 
         var result = workingArgv.map { posixShellEscapeForIOSSystem($0) }.joined(separator: " ")
 
-        let hasNoPager = argv.contains("--no-pager")
+        let hasNoPager = argv.contains("--no-pager") || argv.contains("-P")
         if let sub = subcommand,
            gitPagedSubcommands.contains(sub),
            !hasNoPager,
@@ -1750,30 +1698,9 @@ extension LocalShellSession {
             }
         }
 
-        var subcommand: String?
-        var idx = 1
-        while idx < argv.count {
-            let token = argv[idx]
-            if token == "-C" || token == "--git-dir" || token == "--ssh-key" || token == "--profile" {
-                idx += 2
-                continue
-            }
-            if token.hasPrefix("--") || (token.hasPrefix("-") && token.count > 1) {
-                idx += 1
-                continue
-            }
-            subcommand = token
-            break
-        }
-
-        if subcommand == "commit" {
-            for token in argv {
-                if token == "-m" || token.hasPrefix("-m") ||
-                   token == "--message" || token.hasPrefix("--message=") {
-                    return false
-                }
-            }
-            return true
+        // `git commit` needs the interactive path whenever it may open the editor.
+        if let position = GitCommandParser.subcommandIndex(in: argv), argv[position] == "commit" {
+            return GitCommit.mayNeedEditor(Array(argv[(position + 1)...]))
         }
 
         return false
@@ -1789,42 +1716,6 @@ extension LocalShellSession {
             "(", ")", "$", "`", "!", "{", "}", "*", "?", "[", "]", "#", "~"
         ]
         return !s.contains(where: { specials.contains($0) })
-    }
-
-    /// Build a throwaway `ShellInterpreter` wired to this session's shared
-    /// environment and external/capture backends, used only for pre-routing
-    /// expansion of simple commands.
-    nonisolated func makeRoutingExpansionInterpreter() -> ShellInterpreter {
-        let routingLFNormalizer = LFNormalizer()
-        return ShellInterpreter(
-            environment: sharedShellEnvironment,
-            cancellationToken: scriptCancellationToken,
-            executeExternal: { [weak self] command -> Int32 in
-                guard let self else { return 127 }
-                return self.runScriptExternalCommand(command)
-            },
-            captureExternal: { [weak self] command, sink in
-                self?.captureCommandOutput(command, outputSink: sink) ?? 127
-            },
-            streamExternal: { [weak self] command, inputProvider, readerClosed, outputSink -> Int32 in
-                guard let self else { return 127 }
-                return self.streamExternalCommand(command, inputProvider: inputProvider, stdoutReaderClosed: readerClosed, outputSink: outputSink)
-            },
-            stdoutIsTerminal: true,
-            canStreamExternalCommand: { [weak self] command -> Bool in
-                guard let self else { return false }
-                return self.canStreamExternalPipelineCommand(command)
-            },
-            backgroundStreamExternal: makeBackgroundStreamExternal(),
-            writeOutput: { [weak self] data in
-                guard let self else { return }
-                self.outputBatcher.enqueue(routingLFNormalizer.normalize(data))
-            },
-            readLine: { [weak self] prompt, silent -> String? in
-                guard let self else { return nil }
-                return self.blockingReadFromTerminal(prompt: prompt, silent: silent)
-            }
-        )
     }
 
     /// Never hand partially tokenized script arguments to the launcher.

@@ -13,6 +13,9 @@ enum SettingsDestination: Hashable {
     case vpn
     /// Opened by the iPhone keyboard chooser; pushes Terminal › Terminal Keyboard.
     case touchKeyboard
+    #if STANDALONE && targetEnvironment(macCatalyst)
+    case softwareUpdates
+    #endif
 }
 
 /// Sidebar sections for the iPad split-view settings layout.
@@ -111,6 +114,7 @@ struct SettingsHomeList: View {
         // the tap-count gesture above rather than by a visible row.
         .navigationDestination(isPresented: $showDebugSettings) {
             DebugSettingsView()
+                .settingsCloseItem()
         }
     }
 }
@@ -572,11 +576,11 @@ struct SettingsView: View {
                     }
                     .navigationTitle("Settings")
                     .navigationBarTitleDisplayMode(.inline)
+                    // With Done in the side rail, a title alone would keep the top bar.
+                    .toolbar(removing: usesRailSearch ? .title : nil)
                     .toolbar {
                         ToolbarItem(placement: .navigationBarTrailing) {
-                            Button("Done") {
-                                dismiss()
-                            }
+                            PanelBarButton.close("Done") { dismiss() }
                         }
                     }
                     .settingsNavigationDestinations()
@@ -584,6 +588,7 @@ struct SettingsView: View {
                         handleInitialDestination()
                     }
             }
+            .environment(\.closeSettings, dismiss)
 
             if showsRootSearch {
                 SettingsFloatingSearchChrome(

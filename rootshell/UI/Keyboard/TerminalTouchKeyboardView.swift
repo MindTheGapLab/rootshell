@@ -574,6 +574,7 @@ final class TerminalTouchKeyboardView: UIView, KeyboardButtonDelegate, UIGesture
         guard changed || self.showsRestore != showsRestore || pinnedHidden != pinned else { return }
         if isToolbarOnly != only { cancelInteraction(preservingModifiers: true) }
         isToolbarOnly = only
+        if !only { warmPredictionDictionaries() }
         toolbarBottomInset = bottomInset
         self.showsRestore = showsRestore
         pinnedHidden = pinned
@@ -817,15 +818,14 @@ final class TerminalTouchKeyboardView: UIView, KeyboardButtonDelegate, UIGesture
     private var chosenLayout: Model.Layout?
     /// A layout chosen while a finger holds a modifier, until that finger lifts.
     private var pendingLayout = Model.PendingLayout()
-    // English-only text models stay off for other layouts.
+    // Suggestions are an English model and stay off for other layouts.
     private var suggestionsEnabled = SettingsStore.shared.value(Settings.Keyboard.touchSuggestions)
         && SettingsStore.shared.value(Settings.Keyboard.touchLayout).usesEnglishTextModels
-    private var predictionEnabled = SettingsStore.shared.value(Settings.Keyboard.touchLetterPrediction)
-        && SettingsStore.shared.value(Settings.Keyboard.touchLayout).usesEnglishTextModels
+    // Touch-down uses only dictionaries that have already been probed.
+    private var predictionSetting = SettingsStore.shared.value(Settings.Keyboard.touchLetterPrediction)
     private var predictionTask: Task<Void, Never>?
     private var pendingPrediction: Model.PredictionSnapshot?
     private var predictionCache = Model.PredictionCache()
-    private let predictionLanguage = UITextChecker.availableLanguages.first { $0.hasPrefix("en") }
     private var typingGeometry = Model.TypingGeometry(targets: [], bounds: .zero)
     private var nextContactOrder: UInt64 = 0
     private var hapticsEnabled = SettingsStore.shared.value(Settings.Keyboard.touchHaptics)
@@ -1171,9 +1171,14 @@ final class TerminalTouchKeyboardView: UIView, KeyboardButtonDelegate, UIGesture
                      UIAccessibility.darkerSystemColorsStatusDidChangeNotification, Notification.Name.settingsDidChange,
                      Notification.Name.duoDisplayDidChange,
                      KeyboardToolbarManager.layoutDidChangeNotification] {
-            let token = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+            let token = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                let changed = note.userInfo?[SettingsChange.userInfoKeys] as? [String]
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    if changed == [Settings.Keyboard.touchNeonBrightness.name] {
+                        self.refreshNeonBrightness()
+                        return
+                    }
                     if name == UIAccessibility.reduceMotionStatusDidChangeNotification
                         || name == Notification.Name.NSProcessInfoPowerStateDidChange {
                         // Changing visual policy must not cancel a held key,
@@ -1195,6 +1200,9 @@ final class TerminalTouchKeyboardView: UIView, KeyboardButtonDelegate, UIGesture
                         self.updateBackgroundEffect()
                         // A theme change while inactive couldn't reload UIKit's backdrop.
                         self.host?.touchKeyboardAppearanceDidChange()
+                        // A dictionary can arrive or change while the app is away.
+                        self.predictionCache.removeAll()
+                        self.warmPredictionDictionaries()
                         return
                     }
                     self.refreshSettings()
@@ -1308,6 +1316,29 @@ final class TerminalTouchKeyboardView: UIView, KeyboardButtonDelegate, UIGesture
         }
     }
 
+    /// Prediction reads the dictionaries of the layout on screen, so it follows
+    /// the layout key too, and does nothing where the device has none for it.
+    private func refreshPrediction(layoutChanged: Bool) {
+        let setting = SettingsStore.shared.value(Settings.Keyboard.touchLetterPrediction)
+        if predictionSetting != setting {
+            cancelInteraction(preservingModifiers: true)
+            predictionSetting = setting
+        }
+        // Another layout weighs the same prefix differently.
+        if layoutChanged { predictionCache.removeAll() }
+        warmPredictionDictionaries()
+        updatePrediction()
+    }
+
+    /// Relights the keys in place: rebuilding them for every step of the slider makes the keyboard flash.
+    private func refreshNeonBrightness() {
+        guard keyboardStyle == .neonGrid else { return }
+        allKeycaps.forEach { $0.updateColor() }
+        preview.palette = keycapPalette
+        updateModifierAppearance()
+        retroBackdrop?.setNeedsLayout()
+    }
+
     private func refreshSettings() {
         let style = styleOverride ?? SettingsStore.shared.value(Settings.Keyboard.touchStyle)
         if keyboardStyle != style {
@@ -1327,19 +1358,13 @@ final class TerminalTouchKeyboardView: UIView, KeyboardButtonDelegate, UIGesture
         let layout = latinOnly && !shownLayout.isLatin ? defaultLayout.latinLayout(storedLayouts) : shownLayout
         let enabledLayouts = latinOnly ? [layout] : defaultLayout.enabledLayouts(storedLayouts)
         // The layout key is a key like 123: Ctrl, then the key, then a letter is one chord.
-        if self.layout != layout || self.enabledLayouts != enabledLayouts {
+        let layoutChanged = self.layout != layout
+        if layoutChanged || self.enabledLayouts != enabledLayouts {
             cancelInteraction(preservingModifiers: true)
             self.layout = layout
             self.enabledLayouts = enabledLayouts
         }
-        let prediction = SettingsStore.shared.value(Settings.Keyboard.touchLetterPrediction) && layout.usesEnglishTextModels
-        if predictionEnabled != prediction {
-            // Layouts differ in this, so it follows the layout key too.
-            cancelInteraction(preservingModifiers: true)
-            predictionEnabled = prediction
-            predictionCache.removeAll()
-        }
-        updatePrediction()
+        refreshPrediction(layoutChanged: layoutChanged)
         let enabled = SettingsStore.shared.value(Settings.Keyboard.touchSuggestions) && layout.usesEnglishTextModels
         if suggestionsEnabled != enabled {
             suggestionsEnabled = enabled
@@ -1439,8 +1464,10 @@ final class TerminalTouchKeyboardView: UIView, KeyboardButtonDelegate, UIGesture
         for cap in controls + toolbarMiddleButtons.map(\.keycap) {
             configureToolbarSurface(for: cap)
         }
-        (controls + rows.flatMap { $0 }).forEach { $0.palette = keycapPalette }
-        (drawerButtons + allToolbarRowButtons).forEach { $0.updatePalette(keycapPalette) }
+        renderBeigeCaps {
+            (controls + rows.flatMap { $0 }).forEach { $0.palette = keycapPalette }
+            (drawerButtons + allToolbarRowButtons).forEach { $0.updatePalette(keycapPalette) }
+        }
         refreshWritingAssistance()
         rebuildToolbarDrawers()
         updateModifierAppearance()
@@ -1578,10 +1605,57 @@ final class TerminalTouchKeyboardView: UIView, KeyboardButtonDelegate, UIGesture
         let lights = design == .neonGrid
             ? rows.flatMap { $0 }.filter { !$0.isHidden }.compactMap { ($0 as? TerminalTouchRetroKeycap)?.floorLight } : []
         backdrop.configure(design: design, palette: palette, rows: styleBackdropBands, keys: lights,
+                           wells: design == .beigeBox ? beigeWells : [],
                            active: window != nil && !isHidden && !effectsSuspended)
         for case let cap as TerminalTouchRetroKeycap in allKeycaps {
             cap.backdrop = backdrop
         }
+        if design == .beigeBox { lightBeigeCaps(over: backdrop) }
+    }
+
+    /// Where Beige Box's case opens around the keys. Keys that scroll share one
+    /// opening the size of what they scroll in.
+    private var beigeWells: [CGRect] {
+        func footprints(_ caps: [TerminalTouchKeycap]) -> [CGRect] {
+            caps.filter { !$0.isHidden }.compactMap { ($0 as? TerminalTouchRetroKeycap)?.footprint }
+        }
+        func strip(_ row: UIScrollView) -> CGRect {
+            var frame = row.frame
+            frame.size.width = min(frame.width, row.contentSize.width)
+            return frame.insetBy(dx: 1.25, dy: 4)
+        }
+        var openings: [[CGRect]] = []
+        if !clearsToolbarBand {
+            openings += toolbarDrawerRows.map { [strip($0)] }
+            openings.append(footprints(controls) + (toolbarMiddleRow.map { [strip($0)] } ?? []))
+        }
+        if drawerOpen, !isToolbarOnly {
+            openings += drawer.contentSize.height > drawer.bounds.height + 1 ? [[drawer.frame]]
+                : [drawerButtons.map { $0.frame.offsetBy(dx: drawer.frame.minX, dy: drawer.frame.minY) }]
+        }
+        return TerminalTouchRetroArtwork.beigeWells(openings + rows.map(footprints))
+    }
+
+    /// Sets each cap for its place under the lamp, then renders all of them at once.
+    private func lightBeigeCaps(over backdrop: UIView) {
+        let scale = traitCollection.displayScale, dark = palette.map { !$0.isLight } ?? (traitCollection.userInterfaceStyle == .dark)
+        for case let cap as TerminalTouchRetroKeycap in controls + rows.flatMap({ $0 }) {
+            let center = CGPoint(x: cap.frame.midX, y: cap.frame.midY)
+            cap.lean = TerminalTouchRetroArtwork.beigeLean(x: center.x, width: bounds.width, scale: scale)
+            cap.dim = TerminalTouchRetroArtwork.beigeDim(at: center, in: bounds.size, dark: dark)
+        }
+        renderBeigeCaps {
+            backdrop.layoutIfNeeded()
+            (controls + rows.flatMap { $0 }).forEach { $0.layoutIfNeeded() }
+            (drawerButtons + allToolbarRowButtons).forEach { $0.layoutIfNeeded() }
+        }
+    }
+
+    /// Beige Box surfaces that `update` leaves without an image share one trip to the GPU.
+    private func renderBeigeCaps(_ update: () -> Void) {
+        guard TerminalTouchRetroArtwork.beigeBatch(update) else { return }
+        allKeycaps.forEach { $0.updateColor() }
+        retroBackdrop?.setNeedsLayout()
     }
 
     /// Glass, ours or UIKit's, is behind the keys: an effect keeps it visible.
@@ -2071,6 +2145,10 @@ final class TerminalTouchKeyboardView: UIView, KeyboardButtonDelegate, UIGesture
             for (cap, rect) in zip(row, frames) { cap.frame = rect.offsetBy(dx: leading, dy: 0) }
             y += rowHeight
         }
+        if preview.isHidden, let key = rows.first?.first(where: \.key.isText) {
+            // Draws the preview's artwork now instead of on the first press.
+            preview.bounds.size = Model.previewSize(key: key.frame.size)
+        }
         if isFloating {
             // Left of the handle and level with it, where Apple's globe sits.
             // The layout key comes first, as in the docked row, and the two
@@ -2126,8 +2204,7 @@ final class TerminalTouchKeyboardView: UIView, KeyboardButtonDelegate, UIGesture
             cancelInteraction(preservingModifiers: true)
             removeBackgroundEffect()
         } else {
-            // Keys and drawers are already current; only the window-bound
-            // effect and the host's suggestions need refreshing here.
+            warmPredictionDictionaries()
             updateBackgroundEffect()
             updateSuggestions()
             setNeedsLayout()
@@ -2208,8 +2285,7 @@ final class TerminalTouchKeyboardView: UIView, KeyboardButtonDelegate, UIGesture
             let snapshot = host?.touchKeyboardPredictionContext
             let allowsPrediction = modifierState.rawValue & ~Model.Modifier.shift.rawValue == 0
                 && !modifierState.locked.contains(.shift)
-            let prior = predictionEnabled && allowsPrediction
-                ? snapshot.flatMap { predictionPrior(for: $0) } : nil
+            let prior = allowsPrediction ? snapshot.flatMap { layout.predictionPrefix($0.token) }.flatMap(predictionPrior) : nil
             if let index = typingGeometry.predictedHit(at: point, prior: prior) {
                 key = rows.flatMap { $0 }[index]
                 selection = Model.TouchSelection(point: point, selected: index, modifiers: modifierState.rawValue, prior: prior)
@@ -2909,8 +2985,13 @@ final class TerminalTouchKeyboardView: UIView, KeyboardButtonDelegate, UIGesture
             || traitCollection.userInterfaceIdiom == .pad
         guard !isToolbarOnly, showsPreview, characterPreviewEnabled, case .text(let text) = cap.key.action, text != " ", !UIAccessibility.isVoiceOverRunning else { return }
         let shifted = (modifiers ?? modifierState.rawValue) & Model.Modifier.shift.rawValue != 0
+        let size = Model.previewSize(key: cap.frame.size)
+        preview.frame = CGRect(origin: CGPoint(x: min(max(2, cap.frame.midX - size.width / 2), bounds.width - size.width - 2),
+                                               y: max(0, cap.frame.minY + 6 - size.height)), size: size)
+        // The legend scales with the frame, so it comes second.
         preview.text = shifted ? layout.shifted(text) : text
-        preview.frame = CGRect(x: min(max(2, cap.frame.midX - 26), bounds.width - 54), y: max(0, cap.frame.minY - 49), width: 52, height: 55)
+        // Artwork that could not draw in the background gets another try.
+        preview.setNeedsLayout()
         preview.isHidden = false
         bringSubviewToFront(preview)
     }
@@ -3133,12 +3214,19 @@ final class TerminalTouchKeyboardView: UIView, KeyboardButtonDelegate, UIGesture
         return button
     }
     private func refreshWritingAssistance() {
-        let enabled = [
-            (predictionEnabled, String(localized: "Letter Prediction")),
-            (suggestionsEnabled, String(localized: "Suggestions")),
-            (SettingsStore.shared.value(Settings.Keyboard.doubleSpaceForPeriod), String(localized: "Double-Space Period Shortcut"))
-        ].filter { $0.0 }.map { $0.1 }
-        writingAssistanceButton.accessibilityValue = enabled.isEmpty ? String(localized: "Off") : enabled.joined(separator: ", ")
+        // Read when VoiceOver asks: whether the layout has a dictionary is not known before.
+        writingAssistanceButton.accessibilityValueBlock = { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return nil }
+                let enabled = [
+                    (self.predictionSetting && self.layout.cachedPredictionDictionaries?.isEmpty == false, String(localized: "Letter Prediction")),
+                    (self.suggestionsEnabled, String(localized: "Suggestions")),
+                    (SettingsStore.shared.value(Settings.Keyboard.doubleSpaceForPeriod),
+                     String(localized: "Double-Space Period Shortcut"))
+                ].filter { $0.0 }.map { $0.1 }
+                return enabled.isEmpty ? String(localized: "Off") : enabled.joined(separator: ", ")
+            }
+        }
         writingAssistanceButton.menu = writingAssistanceMenu()
     }
 
@@ -3319,10 +3407,17 @@ final class TerminalTouchKeyboardView: UIView, KeyboardButtonDelegate, UIGesture
                 store.set(setting, !store.value(setting))
             }
         }
-        let english = layout.usesEnglishTextModels
         return UIMenu(children: [
-            toggle(Settings.Keyboard.touchLetterPrediction, title: String(localized: "Letter Prediction"), icon: "textformat.abc", available: english),
-            toggle(Settings.Keyboard.touchSuggestions, title: String(localized: "Suggestions"), icon: "text.bubble", available: english),
+            // Asked each time the menu opens, where a dictionary that has arrived since is found too.
+            UIDeferredMenuElement.uncached { [weak self] completion in
+                Task { @MainActor in
+                    let found = await self?.layout.loadPredictionDictionaries(retryMissing: true)
+                    completion([toggle(Settings.Keyboard.touchLetterPrediction, title: String(localized: "Letter Prediction"),
+                                       icon: "textformat.abc", available: found?.isEmpty == false)])
+                }
+            },
+            toggle(Settings.Keyboard.touchSuggestions, title: String(localized: "Suggestions"), icon: "text.bubble",
+                   available: layout.usesEnglishTextModels),
             toggle(Settings.Keyboard.doubleSpaceForPeriod, title: String(localized: "Double-Space Period Shortcut"), icon: "character.cursor.ibeam")
         ])
     }
@@ -3799,36 +3894,49 @@ final class TerminalTouchKeyboardView: UIView, KeyboardButtonDelegate, UIGesture
         }
     }
 
+    private func warmPredictionDictionaries() {
+        guard window != nil, !isToolbarOnly, predictionSetting, layout.cachedPredictionDictionaries == nil else { return }
+        Task { @MainActor [layout] in _ = await layout.loadPredictionDictionaries() }
+    }
+
     func updatePrediction() {
-        guard !isToolbarOnly, predictionEnabled, canSend, predictionLanguage != nil,
-              let snapshot = host?.touchKeyboardPredictionContext else {
+        guard !isToolbarOnly, predictionSetting, canSend,
+              let snapshot = host?.touchKeyboardPredictionContext,
+              let prefix = layout.predictionPrefix(snapshot.token) else {
             predictionTask?.cancel(); predictionTask = nil; pendingPrediction = nil
             return
         }
-        guard predictionCache[snapshot.prefix] == nil, pendingPrediction != snapshot else { return }
+        guard predictionCache[prefix] == nil, pendingPrediction != snapshot else { return }
         predictionTask?.cancel()
         pendingPrediction = snapshot
         // Warm between events; a rollover can commit the preceding letter and
         // need its new prefix before this task has had a chance to run.
         predictionTask = Task { @MainActor [weak self] in
             await Task.yield()
-            guard !Task.isCancelled, let self, self.predictionEnabled, self.canSend,
+            guard !Task.isCancelled, let self, self.canSend,
                   self.host?.touchKeyboardPredictionContext == snapshot else { return }
-            _ = self.predictionPrior(for: snapshot)
+            if self.layout.cachedPredictionDictionaries == nil {
+                await self.layout.loadPredictionDictionaries()
+                guard !Task.isCancelled, self.canSend, self.host?.touchKeyboardPredictionContext == snapshot else { return }
+            }
+            _ = self.predictionPrior(for: prefix)
             self.pendingPrediction = nil
             self.predictionTask = nil
         }
     }
 
-    private func predictionPrior(for snapshot: Model.PredictionSnapshot) -> Model.LetterPrior? {
-        guard let language = predictionLanguage else { return nil }
-        let checker = checker
-        return predictionCache.prior(for: snapshot.prefix) {
-            let range = NSRange(location: 0, length: snapshot.prefix.utf16.count)
-            let completions = checker.completions(forPartialWordRange: range, in: snapshot.prefix, language: language) ?? []
-            let isWord = checker.rangeOfMisspelledWord(in: snapshot.prefix, range: range, startingAt: 0,
-                                                      wrap: false, language: language).location == NSNotFound
-            return Model.LetterPrior(prefix: snapshot.prefix, completions: completions, isCompleteWord: isWord)
+    private func predictionPrior(for prefix: String) -> Model.LetterPrior? {
+        guard predictionSetting, let dictionaries = layout.cachedPredictionDictionaries, !dictionaries.isEmpty else { return nil }
+        let checker = checker, layout = layout
+        return predictionCache.prior(for: prefix) {
+            let range = NSRange(location: 0, length: prefix.utf16.count)
+            return Model.LetterPrior(merging: dictionaries.map { dictionary in
+                let completions = checker.completions(forPartialWordRange: range, in: prefix,
+                                                      language: dictionary.language) ?? []
+                let isWord = dictionary.spells && checker.rangeOfMisspelledWord(
+                    in: prefix, range: range, startingAt: 0, wrap: false, language: dictionary.language).location == NSNotFound
+                return Model.LetterPrior(prefix: prefix, completions: completions, isCompleteWord: isWord, layout: layout)
+            })
         }
     }
 }

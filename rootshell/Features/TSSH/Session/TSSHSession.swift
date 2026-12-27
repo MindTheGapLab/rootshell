@@ -204,7 +204,7 @@ final class TrzszSession: TerminalSession, MainChannelReplacing {
     /// across transport drops because Go reconnects internally (see the
     /// `.disconnected` case in `transport(_:didChangeState:)`). This combines
     /// the real health views instead: the live Go-side timeout flag, the
-    /// health-monitor loss timestamp (set on a >3s contact timeout or a
+    /// health-monitor loss timestamp (set on a long contact timeout or a
     /// `.reconnecting` transition, cleared on positive health or real inbound
     /// data), and the roam banner. Used by the tmux blackout escalation to
     /// distinguish "transport healthy yet silent" (unrecoverable stall) from
@@ -300,6 +300,8 @@ final class TrzszSession: TerminalSession, MainChannelReplacing {
 
     /// SSH agent manager for agent forwarding
     private var agentManager: SSHAgentManager?
+    /// Pump for `agentManager.approvalRequests`; the stream never finishes, so cancel on teardown.
+    private var agentApprovalTask: Task<Void, Never>?
 
     /// Agent bridge (strong ref to prevent dealloc while Go holds it)
     private var agentBridge: TrzszAgentBridge?
@@ -500,8 +502,7 @@ final class TrzszSession: TerminalSession, MainChannelReplacing {
     private var healthMonitorTask: Task<Void, Never>?
 
     /// 1 Hz ticker that re-renders the visible roam banner's "seconds since
-    /// contact" counter. Runs ONLY while a banner is showing; health state
-    /// itself arrives via pushed Go transitions, not this ticker.
+    /// contact" counter and re-checks health. Runs ONLY while a banner is showing.
     private var bannerRefreshTask: Task<Void, Never>?
 
     /// Defers tssh UI-affecting state after foreground resume so SwiftUI's
@@ -523,11 +524,33 @@ final class TrzszSession: TerminalSession, MainChannelReplacing {
     /// 1-second cadence without affecting detection latency.
     private static let healthReconcileInterval: TimeInterval = 10.0
 
-    /// Matches the TerminalScrollView foreground banner grace.
-    private static let foregroundStateHoldDuration: TimeInterval = 3.5
+    /// Outlasts one of Go's 1 s heartbeats, so a live link has been heard from
+    /// again. Ends before the TerminalScrollView foreground banner grace.
+    private static let foregroundStateHoldDuration: TimeInterval = 1.3
 
     /// Time to wait for an async Go heartbeat result before showing stale contact.
     private static let heartbeatResponseTimeout: TimeInterval = 5.0
+
+    /// Silence before the banner tells the user.
+    private static let bannerAfterSeconds = 3
+
+    /// Silence before the session counts as cut off, which has the program
+    /// redraw once contact is back. Apart from the banner: a slow link that
+    /// lost a packet is quiet for seconds, and redrawing each time makes it
+    /// slower still and disturbs what is being typed.
+    private static let contactLostAfterSeconds = 7
+
+    /// A banner that comes back this soon marks an unsteady link. It then
+    /// stays until contact has been steady, rather than blinking.
+    private static let unsteadyWithin: TimeInterval = 20
+    /// Longer than `bannerAfterSeconds`, so the next silence finds it still up.
+    private static let steadyAfter: Duration = .seconds(4)
+
+    /// Go flagged silence. Keeps the health refresh ticker running until
+    /// contact is back.
+    private var contactInDoubt = false
+    private var bannerClearedAt: Date?
+    private var bannerClearTask: Task<Void, Never>?
 
     /// Initial backoff between attach retries (seconds).
     private static let resumeInitialBackoff: TimeInterval = 2.0
@@ -840,6 +863,7 @@ final class TrzszSession: TerminalSession, MainChannelReplacing {
 
             if relayRebuildRequested {
                 relayRebuildRequested = false
+                let wakeGenBeforeRebuild = TSSHTransportWaker.shared.generation
                 #if !CHINA_BUILD
                 let tailnetGenBeforeRebuild = TailnetInAppEngine.shared.runningGeneration
                 let tailnetWasDownBeforeRebuild = wakeOnTailnet && !TailnetGo.isRunning
@@ -873,6 +897,7 @@ final class TrzszSession: TerminalSession, MainChannelReplacing {
                     publishRoamBannerState(.connectionLost(reason: error.localizedDescription))
                     let wokeEarly = await sleepCancellable(
                         seconds: backoff,
+                        wakeGenBeforeAttempt: wakeGenBeforeRebuild,
                         wakeOnTailnetReady: wakeOnTailnet,
                         tailnetRunningGenBeforeAttempt: tailnetGenBeforeRebuild,
                         tailnetWasDownBeforeAttempt: tailnetWasDownBeforeRebuild
@@ -957,6 +982,7 @@ final class TrzszSession: TerminalSession, MainChannelReplacing {
             // (fired inside connectGoTransport) sees it and skips the launch command.
             wasResumed = true
 
+            let wakeGenBeforeAttempt = TSSHTransportWaker.shared.generation
             #if !CHINA_BUILD
             let tailnetRunningGenBeforeAttempt = TailnetInAppEngine.shared.runningGeneration
             let tailnetWasDownBeforeAttempt = wakeOnTailnet && !TailnetGo.isRunning
@@ -1042,12 +1068,13 @@ final class TrzszSession: TerminalSession, MainChannelReplacing {
 
                 let wokeEarly = await sleepCancellable(
                     seconds: backoff,
+                    wakeGenBeforeAttempt: wakeGenBeforeAttempt,
                     wakeOnTailnetReady: wakeOnTailnet,
                     tailnetRunningGenBeforeAttempt: tailnetRunningGenBeforeAttempt,
                     tailnetWasDownBeforeAttempt: tailnetWasDownBeforeAttempt
                 )
                 if wokeEarly {
-                    ResumeDebugLogger.shared.log("[\(debugPrefix)] RETRY woken early: in-app Tailscale became Running")
+                    ResumeDebugLogger.shared.log("[\(debugPrefix)] RETRY woken early")
                     backoff = Self.resumeInitialBackoff
                 } else {
                     backoff = min(backoff * 2, Self.resumeMaxBackoff)
@@ -1057,16 +1084,19 @@ final class TrzszSession: TerminalSession, MainChannelReplacing {
     }
 
     /// Sleeps for the given duration in 500ms slices, returning early when
-    /// the user closes the tab, the enclosing task is cancelled, or (when
-    /// `wakeOnTailnetReady` is set) in-app Tailscale transitions to `Running`.
-    /// Returns `true` when woken early by Tailscale becoming ready.
+    /// the user closes the tab, the enclosing task is cancelled, the app comes
+    /// back, the network changes, or (when `wakeOnTailnetReady` is set) in-app
+    /// Tailscale transitions to `Running`. Returns `true` when one of the last
+    /// three ended it, or happened during the attempt before it.
     @discardableResult
     private func sleepCancellable(
         seconds: TimeInterval,
+        wakeGenBeforeAttempt: UInt64,
         wakeOnTailnetReady: Bool = false,
         tailnetRunningGenBeforeAttempt: UInt64 = 0,
         tailnetWasDownBeforeAttempt: Bool = false
     ) async -> Bool {
+        if TSSHTransportWaker.shared.generation != wakeGenBeforeAttempt { return true }
         #if !CHINA_BUILD
         if wakeOnTailnetReady,
            TailnetInAppEngine.shared.runningGeneration != tailnetRunningGenBeforeAttempt
@@ -1086,23 +1116,19 @@ final class TrzszSession: TerminalSession, MainChannelReplacing {
                 remainingNs -= chunk
             }
         }
+        var wakeNames = [TSSHTransportWaker.didWakeNotification]
         #if !CHINA_BUILD
-        let observer: NSObjectProtocol? = wakeOnTailnetReady
-            ? NotificationCenter.default.addObserver(
-                forName: TailnetInAppEngine.didBecomeRunningNotification,
-                object: nil,
-                queue: .main
-            ) { _ in
+        if wakeOnTailnetReady { wakeNames.append(TailnetInAppEngine.didBecomeRunningNotification) }
+        #endif
+        let observers = wakeNames.map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
                 MainActor.assumeIsolated {
                     wakeFlag.woken = true
                     sleepTask.cancel()
                 }
             }
-            : nil
-        defer {
-            if let observer { NotificationCenter.default.removeObserver(observer) }
         }
-        #endif
+        defer { observers.forEach(NotificationCenter.default.removeObserver) }
         await withTaskCancellationHandler {
             await sleepTask.value
         } onCancel: {
@@ -1351,8 +1377,9 @@ final class TrzszSession: TerminalSession, MainChannelReplacing {
             self.agentManager = manager
 
             // Forward approval requests to UI
-            Task { @MainActor [weak self] in
-                for await request in manager.approvalRequestPublisher.values {
+            agentApprovalTask?.cancel()
+            agentApprovalTask = Task { @MainActor [weak self] in
+                for await request in manager.approvalRequests {
                     self?.onAgentApprovalRequest?(request)
                 }
             }
@@ -1691,6 +1718,39 @@ final class TrzszSession: TerminalSession, MainChannelReplacing {
         foregroundStateHoldUntil = nil
         pendingRoamBannerStateDuringHold = nil
         currentHeartbeatProbeStartedAt = nil
+        contactInDoubt = false
+        clearRoamBanner()
+    }
+
+    /// The server was heard from: the banner goes, at once unless the link
+    /// has been coming and going.
+    private func contactDidReturn() {
+        guard roamBannerState != nil else {
+            // One still held back by the foreground hold must not appear later.
+            publishRoamBannerState(nil)
+            return
+        }
+        guard let bannerClearedAt, Date().timeIntervalSince(bannerClearedAt) < Self.unsteadyWithin else {
+            clearRoamBanner()
+            return
+        }
+        guard bannerClearTask == nil else { return }
+        bannerClearTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.steadyAfter)
+            guard let self, !Task.isCancelled else { return }
+            self.clearRoamBanner()
+        }
+    }
+
+    /// There is something to show again: a clear on its way is off.
+    private func keepRoamBanner() {
+        bannerClearTask?.cancel()
+        bannerClearTask = nil
+    }
+
+    private func clearRoamBanner() {
+        keepRoamBanner()
+        if roamBannerState != nil { bannerClearedAt = Date() }
         publishRoamBannerState(nil)
     }
 
@@ -1728,10 +1788,12 @@ final class TrzszSession: TerminalSession, MainChannelReplacing {
 
     /// Keeps a 1 Hz counter-refresh task alive exactly while a roam banner is
     /// visible. The ticker re-renders "seconds since contact" locally from the
-    /// wall clock — no Go calls, and zero work while the session is healthy.
-    /// Health transitions themselves are pushed from Go.
+    /// wall clock, with zero work while the session is healthy. It also asks
+    /// Go for fresh health: Go pushes a recovery only for a timeout it flagged
+    /// itself, so a banner raised from an old stamp would otherwise linger.
+    /// While contact is in doubt with no banner up it runs for that alone.
     private func syncBannerRefreshTicker() {
-        guard roamBannerState != nil else {
+        guard roamBannerState != nil || contactInDoubt else {
             bannerRefreshTask?.cancel()
             bannerRefreshTask = nil
             return
@@ -1741,8 +1803,9 @@ final class TrzszSession: TerminalSession, MainChannelReplacing {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard let self, self.isRunning, !Task.isCancelled else { return }
-                guard !Ghostty.isAppBackgroundedAtomic,
-                      let banner = self.roamBannerState else { continue }
+                guard !Ghostty.isAppBackgroundedAtomic else { continue }
+                self.requestHealthRefresh()
+                guard let banner = self.roamBannerState else { continue }
                 let lastContact = self.lastPositiveHeartbeatAt
                     ?? self.lastConnectedAt
                     ?? self.connectionStartTime
@@ -1761,15 +1824,19 @@ final class TrzszSession: TerminalSession, MainChannelReplacing {
     private func startForegroundStateHold() {
         foregroundStateHoldTask?.cancel()
         foregroundStateHoldUntil = Date().addingTimeInterval(Self.foregroundStateHoldDuration)
+        goTransport?.holdCallbackEvents()
 
         foregroundStateHoldTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(Self.foregroundStateHoldDuration))
-            guard let self,
-                  !Task.isCancelled,
-                  self.isRunning,
-                  !Ghostty.isAppBackgroundedAtomic else { return }
+            // The gate opens only once every session's backlog has drained.
+            // Giving up here would leave health updates ignored for good.
+            while !Task.isCancelled, Ghostty.isAppBackgroundedAtomic {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard let self, !Task.isCancelled else { return }
             self.foregroundStateHoldUntil = nil
             self.isResumingFromForeground = false
+            guard self.isRunning else { return }
             if let pending = self.pendingRoamBannerStateDuringHold {
                 self.pendingRoamBannerStateDuringHold = nil
                 if self.roamBannerState != pending {
@@ -1794,6 +1861,27 @@ final class TrzszSession: TerminalSession, MainChannelReplacing {
         lastPositiveHeartbeatAt = now
         lastConnectedAt = now
         currentHeartbeatProbeStartedAt = nil
+        if contactInDoubt {
+            contactInDoubt = false
+            syncBannerRefreshTicker()
+        }
+    }
+
+    /// Nothing heard for `seconds`: tell the user, count a long one as an
+    /// outage, and keep checking.
+    private func noteSilence(seconds: Int) {
+        contactInDoubt = true
+        if seconds >= Self.contactLostAfterSeconds, lastNetworkLossAt == nil {
+            lastNetworkLossAt = Date()
+            didSignalDisconnect = false
+        }
+        if seconds >= Self.bannerAfterSeconds {
+            currentHeartbeatProbeStartedAt = nil
+            keepRoamBanner()
+            publishRoamBannerState(.timeout(secondsSinceContact: seconds))
+        } else {
+            syncBannerRefreshTicker()
+        }
     }
 
     private func requestHealthRefresh() {
@@ -1849,11 +1937,10 @@ final class TrzszSession: TerminalSession, MainChannelReplacing {
                 guard let self = self, self.isRunning else { return }
                 guard !Ghostty.isAppBackgroundedAtomic, !self.isResumingFromForeground else { return }
                 Self.logger.info("Network connectivity restored for Trzsz session")
-                self.lastNetworkLossAt = nil
-                self.didSignalDisconnect = false
-                self.publishRoamBannerState(nil)
+                // A path is not contact: the banner stays until the server
+                // answers, which this refresh or Go's recovery reports.
+                // `TSSHTransportWaker` has the transport check its path.
                 self.requestHealthRefresh()
-                // Let transport handle reconnection; no forced reconnect on idle.
             }
             .store(in: &networkChangeCancellables)
 
@@ -1867,7 +1954,6 @@ final class TrzszSession: TerminalSession, MainChannelReplacing {
                 if self.state.isConnected, !Ghostty.isAppBackgroundedAtomic, !self.isForegroundStateHeld {
                     self.state = .roaming(previousNetwork: "network change")
                 }
-                // Let transport handle reconnection; no forced reconnect on idle.
             }
             .store(in: &networkChangeCancellables)
     }
@@ -1876,8 +1962,6 @@ final class TrzszSession: TerminalSession, MainChannelReplacing {
         networkChangeCancellables.forEach { $0.cancel() }
         networkChangeCancellables.removeAll()
     }
-
-    // No forced recovery on connectivity events; transport handles reconnection internally.
 
     private func handleTransportDisconnect(reason: ReconnectionManager.DisconnectReason, error: Error) {
         guard !didSignalDisconnect, !userInitiatedDisconnect else { return }
@@ -1890,6 +1974,7 @@ final class TrzszSession: TerminalSession, MainChannelReplacing {
         // The periodic tick (after the gate drops) will recompute banner state
         // from the current transport health.
         if !Ghostty.isAppBackgroundedAtomic {
+            keepRoamBanner()
             publishRoamBannerState(.connectionLost(reason: reason.description))
         }
 
@@ -1905,6 +1990,51 @@ final class TrzszSession: TerminalSession, MainChannelReplacing {
     /// Sends input data to the session
     func sendInput(_ data: Data) {
         directInput.send(data)
+    }
+
+    // MARK: - Typing prediction
+
+    /// The link is slow enough that typing prediction should judge typed
+    /// input by the heartbeat (`TSSHPredictionReceipts`) rather than by
+    /// timing. KCP only: over QUIC the heartbeat has a stream of its own.
+    private(set) var predictsByHeartbeat = false
+    private var predictionLinkReadAt: ContinuousClock.Instant?
+    private static let heartbeatAboveMs: Int64 = 400
+    private static let timingBelowMs: Int64 = 250
+
+    /// Typing goes on over this session: keep `predictsByHeartbeat` current.
+    func refreshPredictionLink() {
+        guard let goTransport, goTransport.mode == .kcp, let ref = goTransport.activeTransportRef else {
+            predictsByHeartbeat = false
+            return
+        }
+        guard predictionLinkReadAt.map({ $0.duration(to: .now) >= .seconds(1) }) ?? true else { return }
+        predictionLinkReadAt = .now
+        Task { [weak self] in
+            guard let stats = await TSSHCallGate.shared.transportStats(ref) else { return }
+            guard let self, self.goTransport?.activeTransportRef == ref else { return }
+            if stats.srttMs >= Self.heartbeatAboveMs {
+                self.predictsByHeartbeat = true
+            } else if stats.srttMs <= Self.timingBelowMs {
+                self.predictsByHeartbeat = false
+            }
+        }
+    }
+
+    /// Calls back once all input this session was given so far has been
+    /// written to the transport.
+    func whenInputIsWritten(_ done: @escaping @Sendable () -> Void) {
+        goTransport?.whenSent(done)
+    }
+
+    /// When the newest answered heartbeat was sent (CLOCK_UPTIME_RAW).
+    func lastAnsweredHeartbeat() async -> UInt64? {
+        guard let ref = goTransport?.activeTransportRef else { return nil }
+        let sentMs = await TSSHCallGate.shared.lastActiveTimeMs(ref)
+        guard sentMs > 0 else { return nil }
+        let age = max(0, Int64(Date().timeIntervalSince1970 * 1000) - sentMs)
+        let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        return now - min(UInt64(age) * 1_000_000, now)
     }
 
     /// Returns a `@Sendable` sink that runs `SSHEscapeFilter` and hands bytes
@@ -2057,6 +2187,8 @@ final class TrzszSession: TerminalSession, MainChannelReplacing {
         adHocTrzszPortForwardManager?.stopAllForwards()
         adHocTrzszPortForwardManager = nil
 
+        agentApprovalTask?.cancel()
+        agentApprovalTask = nil
         agentManager = nil
         agentBridge?.close()
         agentBridge = nil
@@ -2227,13 +2359,7 @@ extension TrzszSession: TrzszGoTransportDelegate {
         }
 
         if isTimeout {
-            currentHeartbeatProbeStartedAt = nil
-            if lastNetworkLossAt == nil {
-                lastNetworkLossAt = Date()
-                didSignalDisconnect = false
-            }
-            let seconds = max(1, transport.activitySnapshot?.secondsSinceActivity ?? 3)
-            publishRoamBannerState(.timeout(secondsSinceContact: seconds))
+            noteSilence(seconds: transport.secondsSinceLastActivity)
         } else {
             if lastNetworkLossAt != nil || roamBannerState != nil {
                 Self.logger.info("tssh heartbeat recovered, clearing roam banner")
@@ -2241,7 +2367,7 @@ extension TrzszSession: TrzszGoTransportDelegate {
             markHeartbeatPositive()
             lastNetworkLossAt = nil
             didSignalDisconnect = false
-            publishRoamBannerState(nil)
+            contactDidReturn()
         }
     }
 
@@ -2255,13 +2381,8 @@ extension TrzszSession: TrzszGoTransportDelegate {
             return
         }
 
-        if snapshot.isTimeout && snapshot.secondsSinceActivity > 3 {
-            currentHeartbeatProbeStartedAt = nil
-            if lastNetworkLossAt == nil {
-                lastNetworkLossAt = Date()
-                didSignalDisconnect = false
-            }
-            publishRoamBannerState(.timeout(secondsSinceContact: snapshot.secondsSinceActivity))
+        if snapshot.isTimeout {
+            noteSilence(seconds: snapshot.secondsSinceActivity)
         } else {
             if lastNetworkLossAt != nil || roamBannerState != nil {
                 Self.logger.info("tssh health refreshed, clearing roam banner")
@@ -2269,7 +2390,7 @@ extension TrzszSession: TrzszGoTransportDelegate {
             markHeartbeatPositive()
             lastNetworkLossAt = nil
             didSignalDisconnect = false
-            publishRoamBannerState(nil)
+            contactDidReturn()
         }
     }
 
@@ -2314,6 +2435,7 @@ extension TrzszSession: TrzszGoTransportDelegate {
             }
             if !Ghostty.isAppBackgroundedAtomic {
                 let seconds = goTransport?.secondsSinceLastActivity ?? 0
+                keepRoamBanner()
                 publishRoamBannerState(.reconnecting(attempt: 1, secondsSinceContact: seconds))
             }
         }
@@ -2332,7 +2454,7 @@ extension TrzszSession: TrzszGoTransportDelegate {
         if lastNetworkLossAt != nil || roamBannerState != nil {
             lastNetworkLossAt = nil
             didSignalDisconnect = false
-            publishRoamBannerState(nil)
+            contactDidReturn()
         }
     }
 
@@ -2368,7 +2490,12 @@ extension TrzszSession: TrzszGoTransportDelegate {
         // A lossy server-side OUTPUT discard: forward to whoever owns this session
         // (a tmux -CC gateway TerminalView), which triggers a full surface reset +
         // recapture. Pure signal — the controller owns debounce + recovery.
-        onOutputDiscarded?(lines, bytes)
+        if let onOutputDiscarded {
+            onOutputDiscarded(lines, bytes)
+        } else {
+            // The screen is missing output: have the program draw it again.
+            synchronizeTerminalSize(forceRedraw: true)
+        }
     }
 }
 

@@ -39,7 +39,7 @@ extension HerdrController {
         let maySelectInitialTab = !keepGateway && tabsModel.maySelectInitialMultiplexerTab(gatewayTabID: gatewayTabID)
         hasProcessedInitialSnapshot = true
         if !snapshot.tabs.isEmpty { newTabError = nil }
-        workspaces = Dictionary(uniqueKeysWithValues: snapshot.workspaces.map { ($0.workspace_id, $0) })
+        workspaces = Dictionary(firstWins: snapshot.workspaces.map { ($0.workspace_id, $0) })
         tabOrder.reset(to: snapshot.tabs)
         tabNames.reconcile(snapshot.tabs)
         for tab in snapshot.tabs {
@@ -495,6 +495,7 @@ extension HerdrController {
     func prune(tabIds: Set<String>, paneIds: Set<String>, terminalIds: Set<String>) {
         tabOrder.prune(to: tabIds)
         let staleTabs = tabs.filter { !tabIds.contains($0.key) }
+        if staleTabs.values.contains(where: \.holdsLocalPanes) { localPanesDidClose() }
         for tab in staleTabs.values {
             tab.playCloseEffect()
             tab.closeMultiplexerLocalPanes()

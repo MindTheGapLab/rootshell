@@ -91,7 +91,6 @@ final class LocalShellSession: TerminalSession, EmbeddedConnectionConfigProvidin
         case gitPasswordPrompt(GitCommandParser.GitCommandConfig)  // Waiting for git --password input
         case aiCommitPrompt(request: GitEditorRequest, message: String)  // Waiting for commit/edit/abort after AI message
         case hostKeyPrompt(CheckedContinuation<HostKeyValidationResult, Never>)  // Waiting for host key response
-        case savePasswordPrompt(host: String, port: Int, username: String, password: String)  // Prompt to save password after successful SSH
         case scriptRunning                 // Shell script interpreter active
         case scriptReadPrompt              // Script waiting for `read` builtin input
         case wasmRunning                   // .wasm binary executing in the WKWebView-hosted runtime
@@ -200,10 +199,6 @@ final class LocalShellSession: TerminalSession, EmbeddedConnectionConfigProvidin
     // This is the CWD of the local shell before launching an embedded session
     var currentWorkingDirectory: String?
 
-    // Save password prompt state
-    var savePasswordResponseBuffer = ""
-    var pendingPasswordToSave: (host: String, port: Int, username: String, password: String)?
-
     // SSH Copy ID state
     var embeddedSSHCopyID: SSHCopyID?
     var lastAttemptedSSHCopyIDCommand: SSHCopyIDParsedCommand?
@@ -246,6 +241,8 @@ final class LocalShellSession: TerminalSession, EmbeddedConnectionConfigProvidin
     // These are protected by stdinLock and accessed from multiple threads
     nonisolated(unsafe) var inputMode: InputMode = .lineEditor
     nonisolated(unsafe) var commandStdinWriteFd: Int32 = -1
+    nonisolated(unsafe) var scriptInputWriter: ScriptInputWriter? // Protected by stdinLock
+    nonisolated(unsafe) var editorOwnsStdin = false  // guarded by stdinLock
     /// Cooked-stdin mode: echo typed chars locally, send whole lines on Enter, close on Ctrl-D.
     /// Armed only for allow-listed stdin-consuming commands (bat, cat, grep, ...) with no file arg.
     /// Protected by stdinLock.
@@ -268,12 +265,6 @@ final class LocalShellSession: TerminalSession, EmbeddedConnectionConfigProvidin
     // Async command handle for ios_system_async
     // Protected by pidLock
     nonisolated(unsafe) var currentCommand: OpaquePointer? // ios_command_t*
-
-    // Caches gitCommandNeedsInterception per command string — the check needs
-    // a sync MainActor hop and interceptedAppCommand runs 3-4x per script
-    // command. Cleared on each top-level submission. Protected by its lock.
-    nonisolated(unsafe) var gitClassificationCache: [String: Bool] = [:]
-    nonisolated let gitClassificationLock = UnfairLock()
 
     // Track whether a force-kill fallback timer is already pending (prevents double Ctrl-C stacking)
     // Protected by pidLock
@@ -437,7 +428,7 @@ final class LocalShellSession: TerminalSession, EmbeddedConnectionConfigProvidin
         switch sessionMode {
         case .passwordPrompt, .scpPasswordPrompt, .sftpPasswordPrompt, .moshPasswordPrompt,
              .trzszPasswordPrompt, .sshCopyIDPasswordPrompt, .gitPasswordPrompt, .aiCommitPrompt,
-             .hostKeyPrompt, .savePasswordPrompt, .scriptReadPrompt:
+             .hostKeyPrompt, .scriptReadPrompt:
             return true
         // Listed out so a new prompt mode has to be sorted here.
         case .localShell, .sshSession, .scpTransfer, .sftpSession, .moshSession, .trzszSession,
@@ -464,6 +455,15 @@ final class LocalShellSession: TerminalSession, EmbeddedConnectionConfigProvidin
             return true
         }
         return false
+    }
+
+    /// Mosh watches the app's lifecycle itself; tssh relies on its host.
+    func pauseForBackground() {
+        embeddedTrzszSession?.pauseForBackground()
+    }
+
+    func resumeForForeground() {
+        embeddedTrzszSession?.resumeForForeground()
     }
 
     /// Returns the active embedded session's ConnectionConfig with shell context
@@ -506,7 +506,7 @@ final class LocalShellSession: TerminalSession, EmbeddedConnectionConfigProvidin
     var promptCache = PromptCache()
 
     // Input parsing buffers
-    var escapeBuffer = ""
+    var keyDecoder = LineEditorKeyDecoder()
     var hostKeyResponseBuffer = ""
 
     /// Returns the per-session working directory from ios_system's sessionParameters.
@@ -726,9 +726,12 @@ final class LocalShellSession: TerminalSession, EmbeddedConnectionConfigProvidin
         // Kill any running ios_system command to unblock commandQueue.
         // Without this, commandQueue.sync{} deadlocks when an interactive
         // command (vim, less, joe, etc.) is blocked waiting for user input.
-        let cmdToKill: OpaquePointer? = pidLock.withLock { currentCommand }
-        if let cmd = cmdToKill {
-            ios_command_kill(cmd)
+        // Kill under pidLock: the owner clears currentCommand under it before
+        // releasing the handle.
+        pidLock.withLock {
+            if let cmd = currentCommand {
+                ios_command_kill(cmd)
+            }
         }
 
         // Close stdin write end to ensure the command isn't blocked on stdin read.
@@ -737,6 +740,8 @@ final class LocalShellSession: TerminalSession, EmbeddedConnectionConfigProvidin
         let stdinFdToClose = stdinLock.withLock {
             let fd = commandStdinWriteFd
             commandStdinWriteFd = -1
+            scriptInputWriter?.cancel()
+            scriptInputWriter = nil
             return fd
         }
         if stdinFdToClose >= 0 {
@@ -816,12 +821,29 @@ final class LocalShellSession: TerminalSession, EmbeddedConnectionConfigProvidin
     ///
     /// Behavior depends on command type:
     /// - For interactive programs (joe, vim, ssh): Send 0x03 to stdin, let them handle it
-    /// - For non-interactive programs (tail -f, sleep, curl): Graceful-then-forceful strategy:
+    /// - Script commands use the background input writer for Ctrl-C or EOF,
+    ///   with cancellation scoped to that command's writer.
+    /// - Other non-interactive programs (tail -f, sleep, curl): Graceful-then-forceful strategy:
     ///   1. Show ^C and send 0x03 to stdin immediately
     ///   2. ios_kill() for graceful shutdown (preserves ping statistics, etc.)
     ///   3. After 300ms, force-kill via ios_command_kill() if still running
     func interrupt() {
         Self.logger.debug("[Ctrl-C] interrupt() called")
+
+        // In-process Neovim has no child pid or ios_command handle. Deliver
+        // ETX to its TUI before the shell's idle-prompt recovery can run.
+        let editorFD: Int32? = stdinLock.withLock {
+            guard editorOwnsStdin, commandStdinWriteFd >= 0 else { return nil }
+            return dup(commandStdinWriteFd)
+        }
+        if let editorFD {
+            if editorFD >= 0 {
+                defer { close(editorFD) }
+                var etx: UInt8 = 3
+                _ = Darwin.write(editorFD, &etx, 1)
+            }
+            return
+        }
 
         // Script interpreter: cancel via token, then fall through to kill current command.
         // Check activeShellInterpreter (not just sessionMode) because during a bridged
@@ -969,15 +991,6 @@ final class LocalShellSession: TerminalSession, EmbeddedConnectionConfigProvidin
             displayPrompt()
             return
 
-        case .savePasswordPrompt:
-            Self.logger.info("[Ctrl-C] Cancelling save password prompt")
-            savePasswordResponseBuffer = ""
-            sessionMode = .localShell
-            pendingPasswordToSave = nil
-            onOutput?(normalizeLineEndings("^C\n"))
-            displayPrompt()
-            return
-
         case .aiCommitPrompt(let request, _):
             Self.logger.info("[Ctrl-C] Cancelling AI commit prompt")
             sessionMode = .localShell
@@ -995,6 +1008,10 @@ final class LocalShellSession: TerminalSession, EmbeddedConnectionConfigProvidin
 
         // Clear type-ahead buffer — user is cancelling, not expecting replay
         typeAheadBuffer.removeAll()
+
+        // Script pipes are nonblocking, including the UI's original fd. Route
+        // their interruption through the writer instead of a one-shot write.
+        if interruptScriptInput() { return }
 
         // Don't queue on commandQueue - it's blocked by ios_system_async wait!
         // Handle interruption directly on a background thread
@@ -1143,6 +1160,79 @@ final class LocalShellSession: TerminalSession, EmbeddedConnectionConfigProvidin
         }
     }
 
+    /// Return true when a script writer owns this command's input transport.
+    private func interruptScriptInput() -> Bool {
+        let isInteractive = interactiveLock.withLock { isCurrentCommandInteractive }
+        let interrupted: (writer: ScriptInputWriter, fd: Int32, queuedCtrlC: Bool)? = stdinLock.withLock {
+            guard let writer = scriptInputWriter else { return nil }
+            if isInteractive && writer.interrupt() {
+                return (writer, -1, true)
+            }
+            // Release the writer's duplicate as well as the UI fd. Native code
+            // using an unwrapped read needs EOF independently of cancellation.
+            writer.cancel()
+            let fd = commandStdinWriteFd
+            commandStdinWriteFd = -1
+            cookedLineBuffer.removeAll(keepingCapacity: true)
+            cookedStdinActive = false
+            return (writer, fd, false)
+        }
+        guard let interrupted else { return false }
+        if interrupted.queuedCtrlC { return true }
+        if interrupted.fd >= 0 { close(interrupted.fd) }
+        scriptCancellationToken.cancel()
+        outputSink.emitString("^C\r\n")
+
+        // Cancellation can race command registration or completion. Startup
+        // observes the token; a registered handle is borrowed under pidLock.
+        // Match the writer so delayed work cannot cancel a replacement command.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, writer = interrupted.writer] in
+            guard let self else { return }
+            self.pidLock.withLock {
+                guard self.stdinLock.withLock({ self.scriptInputWriter === writer }),
+                      let handle = self.currentCommand else { return }
+                rootshell_cancel_command(handle, IOSSystemSessionKey.key(for: self.sessionID))
+            }
+        }
+        return true
+    }
+
+    private func forwardScriptInput(_ data: Data) {
+        guard !data.isEmpty else { return }
+        let controls: (interrupt: Bool, eof: Int?) = data.withUnsafeBytes { bytes in
+            guard let base = bytes.baseAddress else { return (false, nil) }
+            if memchr(base, 0x03, bytes.count) != nil { return (true, nil) }
+            let eof = memchr(base, 0x04, bytes.count).map { base.distance(to: UnsafeRawPointer($0)) }
+            return (false, eof)
+        }
+        if controls.interrupt {
+            interrupt()
+            return
+        }
+        let rawInput = fullScreenLock.withLock { isFullScreenCommand } ||
+            interactiveLock.withLock { isCurrentCommandInteractive }
+        let eof = controls.eof.map { data.index(data.startIndex, offsetBy: $0) }
+        let fdToClose: Int32 = stdinLock.withLock {
+            guard inputMode == .commandStdin, commandStdinWriteFd >= 0,
+                  let writer = scriptInputWriter else { return -1 }
+            if let eof, cookedStdinActive || !rawInput {
+                // The writer keeps its own descriptor until every accepted
+                // byte is delivered. Detach the UI's fd before signalling EOF.
+                let fd = commandStdinWriteFd
+                commandStdinWriteFd = -1
+                var bytes = cookedStdinActive ? cookedLineBuffer : Data()
+                bytes.append(contentsOf: data[..<eof])
+                cookedLineBuffer.removeAll(keepingCapacity: true)
+                cookedStdinActive = false
+                writer.enqueue(bytes, eof: true)
+                return fd
+            }
+            writer.enqueue(data)
+            return -1
+        }
+        if fdToClose >= 0 { close(fdToClose) }
+    }
+
     /// Sends input data to the shell
     func sendInput(_ data: Data) {
         guard isRunning else {
@@ -1224,23 +1314,10 @@ final class LocalShellSession: TerminalSession, EmbeddedConnectionConfigProvidin
         }
         #endif
 
-        // Script running: forward Ctrl-C to interrupt, buffer everything else
+        // Script commands use the same stdin pipe lifecycle as foreground
+        // commands. Ctrl-D is EOF for filters, not a literal input byte.
         if case .scriptRunning = sessionMode {
-            guard let text = String(data: data, encoding: .utf8) else { return }
-            for char in text {
-                let scalar = char.unicodeScalars.first?.value ?? 0
-                if scalar == 0x03 { // Ctrl-C
-                    interrupt()
-                    return
-                }
-            }
-            // Forward to running command's stdin if one is active
-            let (mode, writeFd) = stdinLock.withLock { (inputMode, commandStdinWriteFd) }
-            if mode == .commandStdin && writeFd >= 0 {
-                _ = data.withUnsafeBytes { buf in
-                    Darwin.write(writeFd, buf.baseAddress!, data.count)
-                }
-            }
+            forwardScriptInput(data)
             return
         }
 
@@ -1440,13 +1517,6 @@ final class LocalShellSession: TerminalSession, EmbeddedConnectionConfigProvidin
         if case .hostKeyPrompt = sessionMode {
             guard let text = String(data: data, encoding: .utf8) else { return }
             for char in text { handleHostKeyInput(char) }
-            return
-        }
-
-        // Handle save password prompt mode
-        if case .savePasswordPrompt = sessionMode {
-            guard let text = String(data: data, encoding: .utf8) else { return }
-            for char in text { handleSavePasswordInput(char) }
             return
         }
 
@@ -1701,6 +1771,9 @@ final class LocalShellSession: TerminalSession, EmbeddedConnectionConfigProvidin
         // Notify ios_system of window size change
         let sessionPtr = IOSSystemSessionKey.key(for: sessionID)
         ios_setWindowSize(Int32(size.cols), Int32(size.rows), sessionPtr)
+        #if os(iOS)
+        NeovimCommand.resize(sessionPtr, columns: size.cols, rows: size.rows)
+        #endif
 
         // Resize callbacks can run on a thread last used by another tab.
         ios_switchSession(sessionPtr)

@@ -6,7 +6,11 @@
 
 <p align="center">A free, Metal-accelerated terminal emulator for iPhone, iPad, Vision Pro, and Mac.</p>
 
-**[Website](https://www.rootshell.com)** · **[App Store](https://apps.apple.com/app/rootshell-local-terminal-ssh/id6755794662)** · **[App Store (China)](https://apps.apple.com/app/rootshell-%E6%9C%AC%E5%9C%B0%E7%BB%88%E7%AB%AF-ssh/id6763402687)** · **[Changelog](CHANGELOG.md)** · **[TestFlight Beta](https://testflight.apple.com/join/DEVnH3N2)** · **[macOS Download](https://www.rootshell.com/downloads/rootshell-macos-latest.tar.xz)**
+<p align="center">
+  <a href="https://discord.gg/EpndzfR4qW"><img src="https://img.shields.io/badge/Discord-Join%20the%20community-5865F2?logo=discord&logoColor=white" alt="Join the rootshell community on Discord"></a>
+</p>
+
+**[Website](https://www.rootshell.com)** · **[Discord](https://discord.gg/EpndzfR4qW)** · **[App Store](https://apps.apple.com/app/rootshell-local-terminal-ssh/id6755794662)** · **[App Store (China)](https://apps.apple.com/app/rootshell-%E6%9C%AC%E5%9C%B0%E7%BB%88%E7%AB%AF-ssh/id6763402687)** · **[Changelog](CHANGELOG.md)** · **[TestFlight Beta](https://testflight.apple.com/join/DEVnH3N2)** · **[macOS Download](https://www.rootshell.com/downloads/rootshell-macos-latest.tar.xz)**
 
 <a href="https://apps.apple.com/app/rootshell-local-terminal-ssh/id6755794662">
   <img src="https://tools.applemediaservices.com/api/badges/download-on-the-app-store/black/en-us?size=250x83" alt="Download on the App Store" height="60">
@@ -69,9 +73,11 @@ brew install --cask rootshell
 
 ### Updating the standalone Mac app
 
-Open **Settings → General → Software Updates** to see the installed build and when rootshell last checked. By default, **Notify Me** checks daily while the app is running and asks before downloading. Choose **Install on Quit** to download updates in the background and install them when you next quit rootshell. Some updates require approval. Choose **Off** for manual checks only.
+Open **Settings → General → Software Updates** to see the installed build, the last check and the next scheduled check. By default, **Notify Me** checks daily while rootshell is running and asks before downloading. Choose **Off** for manual checks only.
 
-If you keep terminals open for days, use **Review Update…** in the rootshell menu to see a pending update without quitting. You can finish your work before restarting.
+Choosing **Install on Quit** starts a check right away. With this setting on, **Check for Updates…** also downloads eligible updates in the background. If an update needs your approval, choose **Review Update…** in the rootshell menu.
+
+Once you see **Ready to Install on Quit**, finish your work and quit rootshell with **⌘Q** to install the update. Closing a window can leave rootshell running. To restart right away, choose **Install and Relaunch…** and confirm in the dialog.
 
 ## Key Features
 
@@ -218,6 +224,9 @@ To start capturing:
 
 ### YubiKey & FIDO2
 - **YubiKey PIV** - SSH authentication with hardware-bound private keys via NFC or USB-C. Lightning is not enabled because Yubico has not provided MFi approval. Supports RSA, ECDSA, and Ed25519 (firmware 5.7+) with key generation directly on device
+- **Use an existing yubikey-agent key** - rootshell supports the hybrid PIV format used by [Filippo Valsorda’s yubikey-agent v0.2.0](https://github.com/FiloSottile/yubikey-agent/tree/v0.2.0). Connect the same physical YubiKey and choose **Import** beside the identity under **Keys on YubiKey**. This registers a reference to the key. Use your existing PIV PIN and server authorization. No reset or regeneration is needed.
+- **Using both apps** - Turn on **yubikey-agent compatibility** in **New Key** for the recommended set or a supported key in a retired slot. This adds `O=yubikey-agent` to each new certificate’s issuer so [yubikey-agent 0.2 discovers it](https://github.com/FiloSottile/yubikey-agent/blob/v0.2.0/main.go) and treats it as its own during setup. The switch defaults to off each time you open the sheet. Existing keys are unchanged. Slot `9a` already accepts any issuer.
+- **Hybrid SSH keys** - In YubiKey generation, choose **Generate recommended SSH key set** to create separate identities for modern and older SSH servers. YubiKey 4 and 5 use hardware P-384 with ML-DSA-87. Firmware 5.7 also pairs hardware Ed25519 with ML-DSA-44. Firmware 6 uses hardware ML-DSA-44 with Ed25519. The second half signs in memory from a seed sealed on the token under a PIN-protected wrapping key in Iris Images. The set uses retired PIV slots 82–83 (also 84 on 5.7). Check for uncertificated keys before confirming on older firmware. Authorize the strongest supported public key per server and reserve the separate P-384 key for older servers.
 - **FIDO2 Security Key (iPhone, iPad, and Mac Catalyst)** - Apple Authentication Services handles compatible external keys using WebAuthn ECDSA P-256. The credential reference defaults to encrypted device backups. Choose **Sync with iCloud** to use the same physical key on another device, or **This Device Only** to exclude the reference from backups. Enable **Require PIN or Biometrics** for mandatory user verification.
 - **Native OpenSSH Security Key (iPhone NFC or Mac Standalone USB)** - Create or import resident `ssh:` credentials directly on a CTAP2 key. On Mac, if several USB keys are connected, touch the one you want or select it from the list before entering its PIN. You may need to touch it again to confirm the operation. New hardware credentials default to Ed25519-SK. Select P-256-SK for older hardware or P-384-SK when both the key and server support it. rootshell always uses the selected algorithm. Creation requires resident storage and `credProtect`, discovery requires credential management, and each signature requires user verification. Save the reference separately on each device. Use **FIDO2 Security Key** on iPad.
 - **Key Import** - Import existing SSH private keys to YubiKey PIV slots with optional keychain deletion
@@ -289,7 +298,7 @@ The generated command installs `rootshell-notify` in `~/.local/bin`, pairs the d
 - **imgcat** - Display images inline using Kitty graphics protocol (PNG, JPEG, HEIC)
 - **libarchive** - bsdtar, unzip with Zip64, RAR/RAR5, 7-Zip, Zstandard, lz4 support
 - **xz** - XZ/LZMA2 compression and decompression
-- **On-demand developer tools** - On iPhone and iPad, install approved TypeScript, esbuild, C/C++, Python, Go, Swift and Rust tools in Settings → Terminal → Developer Tools or with `toolchain install --all`. Both the regular and China builds support offline compilation in the local shell and [language services in Helix and Vim](scripts/wasm/README.md). Merry can use the same tools in the regular build. Generated programs cannot execute locally.
+- **On-demand developer tools** - On iPhone and iPad, install approved TypeScript, esbuild, C/C++, Python, Go, Swift and Rust tools in Settings → Terminal → Developer Tools or with `toolchain install --all`. Both the regular and China builds support offline compilation in the local shell and [language services in the file manager, Helix and Vim](scripts/wasm/README.md#editors). Merry can use the same tools in the regular build. Generated programs cannot execute locally.
 - **WASM Runtime** - Compile your own CLI tools in any language that targets WASI Preview 1 (C/C++ via clang/wasi-sdk, Rust, Go, TinyGo, Swift, Zig, and more) and run them on device by dropping the `.wasm` into the rootshell directory. Sandboxed filesystem access plus a host-provided socket ABI for TCP, UDP, TLS, and DNS. See [`wasm/`](wasm/) for end-to-end Rust, Go, and Swift demos, the full host ABI reference, and the raw/cooked terminal mode docs. **Removed from App Store builds starting with rootshell 1.0.17-184** to comply with App Store Review Guideline 2.5.2
 
 ### Input & Interaction

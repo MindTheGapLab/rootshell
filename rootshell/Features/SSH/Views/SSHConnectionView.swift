@@ -58,6 +58,7 @@ struct SSHConnectionView: View {
 
     // Quick connect field
     @State private var quickConnectText: String = ""
+    @ScaledMetric(relativeTo: .subheadline) private var quickConnectHeaderHeight: CGFloat = 20
     /// Bumped by the Web chip's top-bar Open.
     @State private var browserOpenRequest = 0
     @State private var isQuickConnectFocused: Bool = false
@@ -78,6 +79,7 @@ struct SSHConnectionView: View {
 
     // Kubernetes-specific state
     @State private var selectedCluster: KubernetesCluster?
+    @State private var showingKubeconfigImport = false
     @State private var nodes: [ClusterNodeInfo] = []
     @State private var selectedNode: ClusterNodeInfo?
     @State private var isLoadingNodes: Bool = false
@@ -95,7 +97,11 @@ struct SSHConnectionView: View {
     @State private var hostname: String = ""
     @State private var port: String = "22"
     @State private var username: String = ""
-    @State private var password: String = ""
+    @State private var passwordDraft = SSHPasswordDraft()
+    private var password: String {
+        get { passwordDraft.text }
+        nonmutating set { passwordDraft.text = newValue }
+    }
     @State private var savePassword: Bool = true  // Save password to Keychain
     
     @State private var authMethod: AuthType = .password
@@ -579,12 +585,22 @@ struct SSHConnectionView: View {
     }
     
     private var navigationStackContent: some View {
-        connectionContent
+        // Read the sheet's own bar. Only icon items move into a side rail,
+        // and a title alone would keep the top bar; the selected chip names the form.
+        PanelSideRailReader { inRail in
+            connectionContent
+                .toolbar { connectionToolbar(inRail: inRail) }
+                .toolbar(removing: inRail ? .title : nil)
+        }
             .background(sheetThemeColors?.background ?? Color(.systemGroupedBackground))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { connectionToolbar }
             .onChange(of: [hostname, port, username]) { old, _ in
                 if let config = initialConfig, old == [config.host, String(config.port), config.username] {
+                    password = ""
+                }
+            }
+            .onChange(of: prefilledPasswordIsStale) { _, missing in
+                if missing {
                     password = ""
                 }
             }
@@ -650,40 +666,57 @@ struct SSHConnectionView: View {
     }
     
     @ToolbarContentBuilder
-    private var connectionToolbar: some ToolbarContent {
+    private func connectionToolbar(inRail: Bool) -> some ToolbarContent {
         if !preventDismissal {
             ToolbarItem(placement: .topBarLeading) {
-                Button(onClose != nil && retryFailure == nil ? "Done" : "Cancel") {
-                    if let onClose {
-                        onClose()
+                let title: LocalizedStringKey = onClose != nil && retryFailure == nil ? "Done" : "Cancel"
+                let action = { if let onClose { onClose() } else { close() } }
+                Group {
+                    if inRail {
+                        Button(title, systemImage: "xmark", action: action)
                     } else {
-                        close()
+                        Button(title, action: action)
                     }
                 }
                 .disabled(isConnecting)
             }
         }
-        
-        ToolbarItem(placement: .principal) {
-            Text(navigationTitleForConnectionType)
-                .fontWeight(.semibold)
+
+        if !inRail {
+            ToolbarItem(placement: .principal) {
+                Text(navigationTitleForConnectionType)
+                    .fontWeight(.semibold)
+            }
         }
-        
+
         ToolbarItem(placement: .confirmationAction) {
             if connectionType == .console || connectionType == .profiles || connectionType == .browse || connectionType == .files
                 || connectionType == .rex {
                 EmptyView()
             } else if connectionType == .browser {
-                Button(String(localized: "Open", comment: "Browser connect button")) { browserOpenRequest += 1 }
+                let title = String(localized: "Open", comment: "Browser connect button")
+                if inRail {
+                    Button(title, systemImage: "checkmark") { browserOpenRequest += 1 }
+                        .buttonStyle(.borderedProminent)
+                } else {
+                    Button(title) { browserOpenRequest += 1 }
+                }
+            } else if inRail {
+                // A spinner is a custom view, which would bring the top bar back.
+                Button(confirmationTitle, systemImage: "checkmark") { connect() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!isFormValid || isConnecting)
             } else if isConnecting {
                 ProgressView()
             } else {
-                Button(retryFailure != nil ? "Retry" : (connectionType == .local ? "Open" : "Connect")) {
-                    connect()
-                }
-                .disabled(!isFormValid)
+                Button(confirmationTitle) { connect() }
+                    .disabled(!isFormValid)
             }
         }
+    }
+
+    private var confirmationTitle: LocalizedStringKey {
+        retryFailure != nil ? "Retry" : (connectionType == .local ? "Open" : "Connect")
     }
     
     @ViewBuilder
@@ -893,7 +926,7 @@ struct SSHConnectionView: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
                     } else {
-                        SecureField("Password", text: $password)
+                        SecureField("Password", text: $passwordDraft.text)
                         Toggle("Save Password", isOn: $savePassword)
                     }
                 } else if authMethod == .key {
@@ -999,25 +1032,7 @@ struct SSHConnectionView: View {
                     
                     if !agentForwardAllKeys {
                         ForEach(sshKeyManager.savedKeys) { key in
-                            Button(action: {
-                                if agentSelectedKeyIDs.contains(key.id) {
-                                    agentSelectedKeyIDs.remove(key.id)
-                                } else {
-                                    agentSelectedKeyIDs.insert(key.id)
-                                }
-                            }) {
-                                HStack {
-                                    Image(systemName: agentSelectedKeyIDs.contains(key.id) ? "checkmark.circle.fill" : "circle")
-                                        .foregroundColor(agentSelectedKeyIDs.contains(key.id) ? .accentColor : .secondary)
-                                    Text(key.name)
-                                    Spacer()
-                                    Text(key.badgeLabel)
-                                        .font(.caption)
-                                        .foregroundColor(.secondary)
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
+                            KeySelectionRow(key: key, selection: $agentSelectedKeyIDs)
                         }
                     }
                 }
@@ -1032,46 +1047,6 @@ struct SSHConnectionView: View {
     }
 
     @StateObject private var gpgKeyManager = GPGKeyManager.shared
-
-    /// Shared row renderer for the GPG forwarding key picker. Used for
-    /// both SSH-keys-promoted-to-GPG and imported-GPG-keys; the badge
-    /// text + colour tells the user where the key came from.
-    private func gpgKeyPickerRow(
-        id: UUID,
-        name: String,
-        fingerprint: String,
-        badge: String,
-        badgeColor: Color
-    ) -> some View {
-        Button {
-            if gpgSelectedKeyIDs.contains(id) {
-                gpgSelectedKeyIDs.remove(id)
-            } else {
-                gpgSelectedKeyIDs.insert(id)
-            }
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: gpgSelectedKeyIDs.contains(id) ? "checkmark.circle.fill" : "circle")
-                    .foregroundColor(gpgSelectedKeyIDs.contains(id) ? .accentColor : .secondary)
-                Text(name)
-                Text(badge)
-                    .font(.caption2.bold())
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(badgeColor.opacity(0.18))
-                    .foregroundColor(badgeColor)
-                    .clipShape(Capsule())
-                Spacer()
-                Text(fingerprint)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
 
     private var gpgAgentForwardingDisclosure: some View {
         DisclosureGroup(isExpanded: $isGPGAgentForwardingExpanded) {
@@ -1149,26 +1124,14 @@ struct SSHConnectionView: View {
                         if !gpgEligibleSSHKeys.isEmpty {
                             Section {
                                 ForEach(gpgEligibleSSHKeys) { key in
-                                    gpgKeyPickerRow(
-                                        id: key.id,
-                                        name: key.name,
-                                        fingerprint: key.colonFormattedFingerprint,
-                                        badge: "SSH",
-                                        badgeColor: .blue
-                                    )
+                                    KeySelectionRow(key: key, selection: $gpgSelectedKeyIDs)
                                 }
                             }
                         }
                         if !gpgKeyManager.savedKeys.isEmpty {
                             Section {
                                 ForEach(gpgKeyManager.savedKeys) { key in
-                                    gpgKeyPickerRow(
-                                        id: key.id,
-                                        name: key.name,
-                                        fingerprint: key.shortPrimaryFingerprint,
-                                        badge: "GPG",
-                                        badgeColor: .purple
-                                    )
+                                    KeySelectionRow(gpgKey: key, selection: $gpgSelectedKeyIDs)
                                 }
                             }
                         }
@@ -1683,7 +1646,8 @@ struct SSHConnectionView: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // The status text is smaller than the label; keep the field from shifting.
+        .frame(maxWidth: .infinity, minHeight: quickConnectHeaderHeight, alignment: .leading)
     }
     
     // Thin wrappers over the shared key sub-views (extracted alongside
@@ -1722,8 +1686,9 @@ struct SSHConnectionView: View {
     private var compactStatusText: String {
         var parts: [String] = []
         
+        // An address typed as-is is already in the field; leave room for the hint.
         let preview = connectionPreviewText
-        if preview != "user@host" {
+        if preview != "user@host", preview != quickConnectText.trimmingCharacters(in: .whitespacesAndNewlines) {
             parts.append(preview)
         }
         
@@ -1732,7 +1697,7 @@ struct SSHConnectionView: View {
             parts.append(supportingText)
         }
         
-        return parts.joined(separator: " • ")
+        return parts.isEmpty ? preview : parts.joined(separator: " • ")
     }
     
     private var quickConnectHeaderText: String {
@@ -2016,18 +1981,7 @@ struct SSHConnectionView: View {
         cachedConsoleCapableAccounts = computeConsoleCapableAccounts()
         
         if let config = initialConfig, authMethod == .password {
-            do {
-                let savedPassword = try await SSHPasswordManager.shared.loadPassword(
-                    host: config.host,
-                    port: config.port,
-                    username: config.username
-                )
-                guard !Task.isCancelled,
-                      canFillPassword(host: config.host, user: config.username, port: config.port) else { return }
-                password = savedPassword
-            } catch {
-                // No saved password or load failed - leave empty for user to enter
-            }
+            await prefillPassword(host: config.host, user: config.username, port: config.port)
         }
     }
     
@@ -2314,6 +2268,10 @@ struct SSHConnectionView: View {
 
         switch authMethod {
         case .password:
+            guard !prefilledPasswordIsStale else {
+                password = ""
+                return
+            }
             resolvedAuthMethod = .password(password)
 
         case .key:
@@ -2464,7 +2422,9 @@ struct SSHConnectionView: View {
                 if required { throw error }
             }
         }
-        if authMethod == .password && savePassword && !password.isEmpty, let port = Int(port) {
+        // A prefilled value may have been deleted while this sheet was open.
+        if authMethod == .password, let password = passwordDraft.valueToSave(requested: savePassword),
+           let port = Int(port) {
             try save(password, host: hostname.trimmingCharacters(in: .whitespacesAndNewlines), port: port,
                      username: username.trimmingCharacters(in: .whitespacesAndNewlines))
         }
@@ -2646,6 +2606,25 @@ struct SSHConnectionView: View {
         multiplexerSessionName = ""
         if carriedOverrideEndpoint != nil { rexSessionJoinMode = .server }
         carriedOverrideEndpoint = nil
+    }
+
+    private var prefilledPasswordIsStale: Bool {
+        guard passwordDraft.isPrefilled else { return false }
+        let current = Int(port).flatMap {
+            SSHPasswordManager.shared.findPassword(host: hostname, port: $0, username: username)
+        }
+        return passwordDraft.isStale(current: current)
+    }
+
+    private func prefillPassword(host: String, user: String, port: Int) async {
+        let manager = SSHPasswordManager.shared
+        guard canFillPassword(host: host, user: user, port: port),
+              let entry = manager.findPassword(host: host, port: port, username: user),
+              let value = try? await manager.loadPassword(connectionKey: entry.connectionKey),
+              !Task.isCancelled, canFillPassword(host: host, user: user, port: port) else { return }
+        let draft = SSHPasswordDraft(prefilling: value, entry: entry)
+        guard !draft.isStale(current: manager.findPassword(host: host, port: port, username: user)) else { return }
+        passwordDraft = draft
     }
 
     /// A password request can finish after a different suggestion or command
@@ -2894,19 +2873,7 @@ struct SSHConnectionView: View {
 
         // Always check for a saved password, regardless of recorded auth type
         if authMethod == .password {
-            Task {
-                do {
-                    let savedPassword = try await SSHPasswordManager.shared.loadPassword(
-                        host: entry.host,
-                        port: entry.port,
-                        username: entry.username
-                    )
-                    guard canFillPassword(host: entry.host, user: entry.username, port: entry.port) else { return }
-                    password = savedPassword
-                } catch {
-                    // No saved password or load failed - leave empty for user to enter
-                }
-            }
+            Task { await prefillPassword(host: entry.host, user: entry.username, port: entry.port) }
         }
         
         // Restore jump host settings if present
@@ -3015,22 +2982,7 @@ struct SSHConnectionView: View {
 
         // Always check for a saved password, regardless of recorded auth type
         if authMethod == .password {
-            let host = config.host
-            let port = config.port
-            let username = config.username
-            Task {
-                do {
-                    let savedPassword = try await SSHPasswordManager.shared.loadPassword(
-                        host: host,
-                        port: port,
-                        username: username
-                    )
-                    guard canFillPassword(host: host, user: username, port: port) else { return }
-                    password = savedPassword
-                } catch {
-                    // No saved password or load failed - leave empty for user to enter
-                }
-            }
+            Task { await prefillPassword(host: config.host, user: config.username, port: config.port) }
         }
         
         restoreSSHOptions(from: config)
@@ -3199,7 +3151,9 @@ extension SSHConnectionView {
                                         .foregroundColor(.secondary)
                                 }
                                 
-                                NavigationLink(destination: KubernetesClusterImportView()) {
+                                Button {
+                                    showingKubeconfigImport = true
+                                } label: {
                                     Label("Import Kubeconfig", systemImage: "plus.circle")
                                 }
                             }
@@ -3376,6 +3330,15 @@ extension SSHConnectionView {
 #if !os(visionOS)
             .scrollDismissesKeyboard(.immediately)
 #endif
+            // The importer owns a NavigationStack. Keep it outside the stack bound to ProfileRoute.
+            .sheet(isPresented: $showingKubeconfigImport, onDismiss: {
+                if selectedCluster == nil && clusterManager.clusters.count == 1 {
+                    selectedCluster = clusterManager.clusters.first
+                }
+            }) {
+                KubernetesClusterImportView()
+                    .themedSubSheet(sheetThemeColors)
+            }
             .onChange(of: selectedCluster) { _, cluster in
                 nodeSearchQuery = "" // Clear search when changing clusters
                 if let cluster = cluster {

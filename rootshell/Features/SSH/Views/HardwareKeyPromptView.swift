@@ -61,6 +61,11 @@ struct HardwareKeyPromptView: View {
                         .contentTransition(.opacity)
                 }
 
+                if let roles = activity.signingRoles {
+                    HybridSigningView(roles: roles)
+                        .frame(maxWidth: 280)
+                }
+
                 buttons
             }
             .padding(24)
@@ -93,7 +98,7 @@ struct HardwareKeyPromptView: View {
         case .waitingForDevice(let transport):
             switch transport {
             case .usbc, .lightning:
-                YubiKeyInsertIllustration()
+                YubiKeyInsertIllustration(shape: activity.formFactor.keyShape)
                     .transition(iconTransition)
             case .nfc:
                 // Never rendered (the system NFC sheet owns the screen), kept
@@ -105,7 +110,7 @@ struct HardwareKeyPromptView: View {
                     .transition(iconTransition)
             }
         case .touchRequired:
-            YubiKeyTouchIllustration()
+            YubiKeyTouchIllustration(shape: activity.formFactor.keyShape)
                 .transition(iconTransition)
         case .working:
             ProgressView()
@@ -133,9 +138,9 @@ struct HardwareKeyPromptView: View {
     private var title: String {
         switch activity.phase {
         case .waitingForDevice:
-            return String(localized: "Insert your YubiKey", comment: "Hardware key overlay: wired key not yet inserted")
+            return String(localized: "Insert your \(activity.formFactor.displayName)", comment: "Hardware key overlay: wired key not yet inserted")
         case .touchRequired:
-            return String(localized: "Touch your YubiKey", comment: "Hardware key overlay: waiting for physical touch")
+            return String(localized: "Touch your \(activity.formFactor.displayName)", comment: "Hardware key overlay: waiting for physical touch")
         case .working:
             return String(localized: "Communicating with YubiKey…", comment: "Hardware key overlay: signing in progress")
         case .failed:
@@ -190,11 +195,12 @@ struct HardwareKeyPromptView: View {
     // MARK: - Accessibility
 
     private var accessibilityLabel: String {
+        let signing = activity.signingRoles.map { ". " + $0.spokenDescription } ?? ""
         switch activity.phase {
         case .waitingForDevice:
-            return title + ". " + detail
+            return title + ". " + detail + signing
         case .touchRequired:
-            return title
+            return title + signing
         case .working:
             return title
         case .failed(let message):

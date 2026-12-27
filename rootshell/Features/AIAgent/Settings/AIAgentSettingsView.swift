@@ -46,6 +46,7 @@ struct AIAgentSettingsView: View {
         Section("Providers") {
             NavigationLink {
                 OpenAIProviderDetailView()
+                    .settingsCloseItem()
             } label: {
                 AIProviderRow(
                     name: "OpenAI",
@@ -60,6 +61,7 @@ struct AIAgentSettingsView: View {
 
             NavigationLink {
                 AnthropicProviderDetailView()
+                    .settingsCloseItem()
             } label: {
                 AIProviderRow(
                     name: "Anthropic",
@@ -72,6 +74,7 @@ struct AIAgentSettingsView: View {
 
             NavigationLink {
                 BedrockProviderDetailView()
+                    .settingsCloseItem()
             } label: {
                 AIProviderRow(
                     name: "AWS Bedrock",
@@ -84,6 +87,7 @@ struct AIAgentSettingsView: View {
 
             NavigationLink {
                 GeminiProviderDetailView()
+                    .settingsCloseItem()
             } label: {
                 AIProviderRow(
                     name: "Google",
@@ -96,6 +100,7 @@ struct AIAgentSettingsView: View {
 
             NavigationLink {
                 OpenRouterProviderDetailView()
+                    .settingsCloseItem()
             } label: {
                 AIProviderRow(
                     name: "OpenRouter",
@@ -118,6 +123,7 @@ struct AIAgentSettingsView: View {
                 ForEach(credentialsManager.customProviders) { provider in
                     NavigationLink {
                         CustomProviderDetailView(providerId: provider.id)
+                            .settingsCloseItem()
                     } label: {
                         AIProviderRow(
                             name: provider.name,
@@ -135,7 +141,7 @@ struct AIAgentSettingsView: View {
         } header: {
             Text("Custom Providers")
         } footer: {
-            Text("Connect to OpenAI-compatible endpoints (Ollama, vLLM, LMStudio, etc.)")
+            Text("Connect to OpenAI- or Anthropic-compatible endpoints (Ollama, vLLM, LM Studio, etc.)")
         }
     }
 
@@ -264,7 +270,7 @@ struct AIAgentSettingsView: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 Label("Command Approval", systemImage: "checkmark.shield")
-                Text("All commands require your approval before execution")
+                Text("Commands ask for your approval by default. You can change this from the AI Agent panel.")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }

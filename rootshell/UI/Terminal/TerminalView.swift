@@ -487,7 +487,6 @@ extension Ghostty {
         }
         var foregroundProgramCardTask: Task<Void, Never>?
         var localForegroundProbeTask: Task<Void, Never>?
-        var localForegroundPollTask: Task<Void, Never>?
         /// Last resolved local foreground group; a new one means a new job.
         var localForegroundProcessGroup: Int32?
         var loginShellProbeTask: Task<Void, Never>?
@@ -504,6 +503,16 @@ extension Ghostty {
             return ghostty_surface_size(surface)
         }
         
+        /// The grid the surface's terminal is at, or nil when it is busy or has
+        /// none yet. Read without waiting, so it is safe on the main actor.
+        var appliedTerminalGrid: (cols: Int, rows: Int)? {
+            guard let surface else { return nil }
+            var cols: UInt16 = 0
+            var rows: UInt16 = 0
+            guard ghostty_surface_terminal_grid(surface, &cols, &rows) else { return nil }
+            return (Int(cols), Int(rows))
+        }
+
         // MARK: Session State
 
         var surface: ghostty_surface_t? {
@@ -595,6 +604,8 @@ extension Ghostty {
             let gatewayUUID: UUID
             let sessionID: String
             let blockID: String
+            /// Keep the last confirmed placement through a view refresh.
+            let host: String?
         }
         var rexPaneBinding: RexPaneBinding? {
             didSet {
@@ -608,6 +619,23 @@ extension Ghostty {
             }
         }
         var isRexPane: Bool { rexPaneBinding != nil }
+
+        // Server snapshots report availability independently of local focus.
+        // Restoring an available pane must preserve its current split dimming.
+        var isRexPaneUnavailable = false {
+            didSet { if oldValue != isRexPaneUnavailable { updatePaneOpacity() } }
+        }
+        var isDimmedInSplit = false {
+            didSet { if oldValue != isDimmedInSplit { updatePaneOpacity() } }
+        }
+
+        private func updatePaneOpacity() {
+            let focusOpacity = isDimmedInSplit ? SplitTreeHostingView.inactiveTerminalOpacity : 1
+            UIView.performWithoutAnimation {
+                self.alpha = self.isRexPaneUnavailable ? 0.55 : focusOpacity
+            }
+        }
+
         /// A terminal on a machine added to the core (`box/t7`): no file or
         /// exec route from here reaches its host.
         var isHerdrCoreMachinePane: Bool { herdrCorePaneBinding?.address.contains("/") == true }
@@ -623,6 +651,7 @@ extension Ghostty {
         /// The font size a Rex pane is drawn at while another client sizes
         /// its block larger than the pane shows at its own. Nil: its own.
         var rexFitFontSize: Double?
+        var rexPinnedMetrics = RexGridPolicy.PinnedMetrics()
         /// A size found too large for a grid in a slot: growing back stops
         /// short of it, so rounding of the cell size cannot swing the size.
         var rexFitCeiling: (cols: Int, rows: Int, slot: CGSize, size: Double)?
@@ -1349,6 +1378,11 @@ extension Ghostty {
         var editMenuInteraction: UIEditMenuInteraction?
         /// Whether the current edit menu presentation should show the full context menu
         var isFullContextMenuPresentation: Bool = false
+        /// What the menu a selection opened keeps clear of. Nil when no menu
+        /// belongs to the selection, so nothing has to move or close with it.
+        var selectionMenuTarget: CGRect? {
+            didSet { updateSelectionContentInterest() }
+        }
         #if targetEnvironment(macCatalyst)
         /// Invisible anchor whose button menu stands in for the edit menu on Mac.
         var touchMenuAnchorButton: UIButton?
@@ -1383,14 +1417,17 @@ extension Ghostty {
         // Selection handle state
         var selectionStartHandle: SelectionHandleView?
         var selectionEndHandle: SelectionHandleView?
-        var selectionHandlesVisible: Bool = false
+        var selectionHandlesVisible: Bool = false {
+            didSet { updateSelectionContentInterest() }
+        }
+        private var holdsSelectionContentInterest = false
         /// Whether the current selection was initiated via touch gesture (pan or long-press).
         /// Prevents handles from appearing for keyboard/programmatic selections on tab switch.
         var selectionWasTouchInitiated: Bool = false
+        /// A font pinch is under way, which keeps the handles away until it ends.
+        var isPinchingFont = false
         /// Coalesces deferred selection-handle visibility refreshes.
         var selectionHandleSyncPending: Bool = false
-        /// Pan gesture for dragging selection handles
-        var handleDragPanGesture: UIPanGestureRecognizer?
         /// Which handle is currently being dragged
         var activeHandleDrag: Ghostty.SelectionHandlePosition?
         /// Magnifier shown during touch selection and selection-handle drags.
@@ -1412,8 +1449,7 @@ extension Ghostty {
         lazy var selectionFeedbackGenerator = UISelectionFeedbackGenerator()
         #endif
 
-        /// Tracks accumulated scale for discrete font size stepping
-        var pinchScaleAnchor: CGFloat = 1.0
+        var fontPinch = TerminalFontPinch()
         /// Hosting controller for the dimension overlay SwiftUI view
         var dimensionOverlayHost: UIHostingController<DimensionOverlayView>?
         var dimensionOverlayCenterY: NSLayoutConstraint?
@@ -1634,7 +1670,13 @@ extension Ghostty {
         /// Typing prediction state; see TerminalView+TypingPrediction.swift.
         var typingPredictionMode: ghostty_prediction_mode_e = GHOSTTY_PREDICTION_OFF
         var typingPredictionSurface: ghostty_surface_t?
-        weak var typingPredictionAckSession: CitadelSSHSession?
+        var typingPredictionSource: TypingPredictionSource = .none
+        var typingPredictionGatewayProbe: SSHPredictionAckProbe?
+        var typingPredictionHeartbeat: TSSHPredictionReceipts?
+        /// When input last asked for a receipt, and the newest input whose
+        /// echo is known to be in (CLOCK_UPTIME_RAW).
+        var typingPredictionReceiptWantedAt: UInt64 = 0
+        var typingPredictionEchoedBefore: UInt64 = 0
         /// The SSH session whose server ignored keepalives; it uses timing.
         weak var typingPredictionAckFailedSession: CitadelSSHSession?
         /// Bumped per probe so a replaced probe's late callbacks are ignored.
@@ -1782,7 +1824,11 @@ extension Ghostty {
         var scrollbarLen: UInt64 = 0
         private var scrollIndicatorHideWorkItem: DispatchWorkItem?
         private var scrollIndicatorRevealDeadline: TimeInterval = 0
-        var smoothScrollOffset: CGFloat = 0
+        var smoothScrollOffset: CGFloat = 0 {
+            didSet {
+                if selectionHandlesVisible, smoothScrollOffset != oldValue { scheduleSelectionHandleSync() }
+            }
+        }
         var smoothScrollActive: Bool = false
         var suppressBottomInsetUpdatesForScrollRubberBand: Bool = false
 
@@ -2076,12 +2122,10 @@ extension Ghostty {
             cleanup(reason: .userClose)
         }
 
-        /// Re-home overlay child view controllers (the SSH auth-banner card)
-        /// under the destination window's controller before the split tree
-        /// inserts this pane — a live card mid-auth must not keep a child-VC
-        /// relationship with the old window after a tab transfer.
+        /// Re-home the banners' child view controllers under the destination
+        /// window's controller before the split tree inserts this pane.
         override func prepareForAttachment(to parentViewController: UIViewController?) -> Bool {
-            enclosingTerminalScrollView?.refreshAuthBannerParentViewController(parentViewController)
+            enclosingTerminalScrollView?.refreshBannerParentViewControllers(parentViewController)
             return true
         }
 
@@ -2147,11 +2191,8 @@ extension Ghostty {
             keyboardAccessoryController.tearDown()
             pendingDoubleTapActionTask?.cancel()
             pendingDoubleTapActionTask = nil
-            selectionStartHandle?.removeFromSuperview()
-            selectionStartHandle = nil
-            selectionEndHandle?.removeFromSuperview()
-            selectionEndHandle = nil
-            selectionHandlesVisible = false
+            hideSelectionHandles(animated: false)
+            removeEditMenu()
             selectionMagnifierView?.dismiss(animated: false) {}
             selectionMagnifierView?.removeFromSuperview()
             selectionMagnifierView = nil
@@ -3202,8 +3243,8 @@ extension Ghostty {
         /// pixels. We reserve this as a bottom inset so the grid stays above the
         /// strip while the drawable covers it, letting smooth-scroll overscan
         /// rows fill it on scrollback. Returns 0 when the terminal ends above the
-        /// strip (keyboard/toolbar up pushes it up), when a bottom-rendering
-        /// effect owns the strip (ocean/solar waves), or on platforms without a
+        /// strip (keyboard/toolbar up pushes it up), when Solar's reserved ocean
+        /// space owns the strip, or on platforms without a
         /// strip (macOS, home-button devices). Any band drawn below the pane under a
         /// glass toolbar (`bottomUnderlap`) is reserved the same way.
         func currentBottomInsetPixels() -> Double {
@@ -3370,6 +3411,7 @@ extension Ghostty {
                     let view = owner.takeRetainedValue()
                     guard performed, view.surface != nil else { return }
                     if action == "select_all" { view.enclosingTerminalScrollView?.recordParkedSelectAllEnd() }
+                    view.noteSelectionClearing(action)
                     view.scheduleSelectionHandleSync(afterGhosttyAppTick: true)
                 }
             }
@@ -3408,6 +3450,11 @@ extension Ghostty {
                 || searchState != nil
         }
 
+        /// Whether anything over the terminal belongs to a touch selection.
+        var tracksSelectionUI: Bool {
+            selectionHandlesVisible || selectionWasTouchInitiated || selectionMenuTarget != nil
+        }
+
         func selectionHandlesCanBePresented() -> Bool {
             isTabVisible
                 && isLogicallyFocused
@@ -3424,9 +3471,7 @@ extension Ghostty {
             #endif
             if occluded {
                 herdrEndpointPane?.cancelInteraction()
-                removeSelectionHandleViewsFromWindow()
-                hideSelectionHandles(animated: false)
-                hideSelectionMagnifier(animated: false)
+                syncSelectionHandlesForSurfaceActivity()
             } else {
                 scheduleSelectionHandleSync(afterGhosttyAppTick: true)
             }
@@ -3443,12 +3488,29 @@ extension Ghostty {
             selectionUISwipeSuppressed = suppressed
             if suppressed {
                 herdrEndpointPane?.cancelInteraction()
-                removeSelectionHandleViewsFromWindow()
-                hideSelectionHandles(animated: false)
-                hideSelectionMagnifier(animated: false)
+                syncSelectionHandlesForSurfaceActivity()
             } else {
-                resyncSelectionHandlesAfterGeometryChange()
+                scheduleSelectionHandleSync()
             }
+        }
+
+        /// Output can move or clear a selection without the core reporting it.
+        /// Its content signal stays on while the handles or the menu follow one.
+        private func updateSelectionContentInterest() {
+            let wanted = selectionHandlesVisible || selectionMenuTarget != nil
+            guard wanted != holdsSelectionContentInterest else { return }
+            holdsSelectionContentInterest = wanted
+            ghosttyApp?.setSurfaceContentEventsEnabled(wanted, interestID: uuid)
+        }
+
+        /// The core queues a screen clear, which drops the selection and, away
+        /// from a prompt, reports nothing. It performs the action only when it
+        /// will clear.
+        private func noteSelectionClearing(_ action: String) {
+            guard action == "clear_screen" else { return }
+            selectionWasTouchInitiated = false
+            hideSelectionHandles(animated: false)
+            dismissSelectionMenu()
         }
 
         func syncSelectionHandlesForSurfaceActivity() {
@@ -3456,7 +3518,7 @@ extension Ghostty {
             if !activeSurface {
                 hideSelectionMagnifier(animated: false)
             }
-            syncSelectionHandleVisibility(forActiveSurface: activeSurface)
+            syncSelectionHandles()
         }
 
         func scheduleSelectionHandleSync(afterGhosttyAppTick: Bool = false) {
@@ -3470,26 +3532,6 @@ extension Ghostty {
                     self.ghosttyApp?.appTick()
                 }
                 self.syncSelectionHandlesForSurfaceActivity()
-            }
-        }
-
-        /// Re-evaluate selection-handle visibility AND reposition the handles
-        /// after a deferred geometry change that doesn't trigger layoutSubviews —
-        /// e.g. an app-tab swipe settling its `.offset(x:)` slide back to 0.
-        ///
-        /// The handles are window-anchored and positioned via `convert(_:to:
-        /// window)`, so they were placed against the terminal's mid-slide
-        /// (translated) frame and stay there once the slide ends: visible but in
-        /// the wrong place until a drag forces `updateSelectionHandlePositions`.
-        /// Running both passes here snaps them to their final position. Dispatched
-        /// async so it runs after the offset has settled to 0.
-        func resyncSelectionHandlesAfterGeometryChange() {
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.syncSelectionHandlesForSurfaceActivity()
-                if self.selectionHandlesVisible {
-                    self.updateSelectionHandlePositions()
-                }
             }
         }
 
@@ -3754,7 +3796,12 @@ extension Ghostty {
 
         static func firstResponder(in view: UIView) -> UIView? {
             if view.isFirstResponder { return view }
-            return view.subviews.lazy.compactMap { firstResponder(in: $0) }.first
+            // A lazy compactMap followed by first can evaluate the matching
+            // subtree twice at every level. Visit each view at most once.
+            for child in view.subviews {
+                if let responder = firstResponder(in: child) { return responder }
+            }
+            return nil
         }
 
         private func syncFocusForWindowStateChange(sceneIsDeactivating: Bool = false) {
@@ -4320,12 +4367,7 @@ extension Ghostty {
             if selectionHandlesVisible || selectionWasTouchInitiated || selectionMagnifierPoint != nil {
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
-                    if self.selectionHandlesVisible || self.selectionWasTouchInitiated {
-                        self.syncSelectionHandleVisibility()
-                        if self.selectionHandlesVisible {
-                            self.updateSelectionHandlePositions()
-                        }
-                    }
+                    self.syncSelectionHandles()
                     if let point = self.selectionMagnifierPoint {
                         if let handle = self.activeHandleDrag {
                             self.updateSelectionMagnifier(at: point, for: handle)
@@ -4842,6 +4884,7 @@ extension Ghostty {
             if text == TerminalSequence.escape, dismissSessionDiscoveryIfPresented() {
                 return
             }
+            if text == "\n" || text == "\r", retryIfReconnectGaveUp() { return }
 
             // Skip if we already handled this key in pressesBegan (OPTION+key on Catalyst)
             // The text input system sends composed characters (e.g., 'å' for Option+a) separately
@@ -4921,10 +4964,14 @@ extension Ghostty {
             }
             commitKoreanCompositionIfNeeded(external: false)
 
-            // A typed key can be a shortcut: a toolbar Command chord, or the
-            // second key of a sequence. Dictation, in either delivery shape,
-            // and an input method's commit are text, so the key is judged
-            // before dictation phrases are rewritten.
+            // An IME can commit directly through insertText instead of
+            // unmarkText or replace. Only a confirmed toolbar chord should
+            // enter the normal typed-key path with its modifiers intact.
+            if markedTextString != nil, hasToolbarShortcutModifier,
+               TerminalCorrectionContext.isPrintable(text), !finishMarkedTextCommit(text) {
+                return
+            }
+
             let isTypedKey = text.count == 1 && dictationDeliveryDepth == 0 && correctionContext.dictation == nil
                 && markedTextString == nil
             if isTypedKey {
@@ -5618,6 +5665,10 @@ extension Ghostty.TerminalView: TerminalKeyboardAccessoryHost {
 
     var keyboardHideIntentWindow: UIWindow? { window }
 
+    func keyboardSetPinHint(shown: Bool) {
+        if state.showsKeyboardPinHint != shown { state.showsKeyboardPinHint = shown }
+    }
+
     func keyboardSetSoftwareKeyboardRequested(_ requested: Bool) {
         // TerminalView switches between the system keyboard and its empty
         // toolbar-only input view through `inputView` + `reloadInputViews()`.
@@ -5889,8 +5940,13 @@ extension Ghostty.TerminalView: GhosttyActionDelegate {
            let controller = TmuxController.controller(forOwnerSurface: binding.parentSurface) {
             controller.notePaneContentChanged()
         }
+        if selectionHandlesVisible || selectionMenuTarget != nil { syncSelectionHandles() }
     }
     
+    func handleSelectionChanged() {
+        syncSelectionHandles()
+    }
+
     func handlePTYResize(rows: Int, cols: Int, widthPx: Int, heightPx: Int) {
         let grid = (rows: UInt16(clamping: rows), cols: UInt16(clamping: cols))
         updatePTYSize(applied: (
@@ -5898,6 +5954,8 @@ extension Ghostty.TerminalView: GhosttyActionDelegate {
             widthPx: UInt16(clamping: widthPx), heightPx: UInt16(clamping: heightPx)))
         // Releases the layout-deferred replay once its own grid is applied.
         surfaceController.notePtyResizeApplied(rows: grid.rows, cols: grid.cols)
+        // The reflow moved the text under the handles.
+        syncSelectionHandles()
     }
 
     func handleCellSizeChange(width: CGFloat, height: CGFloat) {
@@ -5913,7 +5971,8 @@ extension Ghostty.TerminalView: GhosttyActionDelegate {
         // Clear the framebuffer cache to force a full resize, which will:
         // 1. Call ghostty_surface_set_size() to recalculate the grid
         // 2. Call updatePTYSize() to notify the PTY/shell of new dimensions
-        surfaceController.invalidateCachedSize()
+        // A font change too small to alter the cells has nothing to report.
+        surfaceController.invalidateCachedSize(keepingSentGrid: !metricsChanged)
         sizeDidChange(bounds.size)
 
         // A tmux pane has no PTY, so updatePTYSize is a no-op; instead the
@@ -6417,6 +6476,7 @@ extension Ghostty.TerminalView: GhosttyActionDelegate {
                 enclosingTerminalScrollView?.discardParkedSelection()
                 enclosingTerminalScrollView?.recordParkedSelectAllEnd()
             }
+            noteSelectionClearing(action)
             scheduleSelectionHandleSync(afterGhosttyAppTick: true)
         }
 
@@ -7032,6 +7092,7 @@ extension Ghostty.TerminalView: KeyboardButtonDelegate {
         }
         emitAfterDictation { view in
             guard let surface = view.surface else { return }
+            view.clearSelectionForTyping(isEscape: data == Data([0x1B]))
             data.withUnsafeBytes { raw in
                 guard let base = raw.baseAddress else { return }
                 ghostty_surface_send_input(surface, base.assumingMemoryBound(to: CChar.self), UInt(data.count))

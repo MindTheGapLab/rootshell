@@ -24,6 +24,7 @@ extension RexController {
 
     func paneSessionDidStart(_ session: RexPaneSession) {
         guard !didEnd else { return }
+        session.isUnavailable = block(sessionID: session.sessionID, blockID: session.blockID)?.isAvailable == false
         paneSessions[session.blockID] = session
         attach(session)
     }
@@ -59,9 +60,33 @@ extension RexController {
         NotificationCenter.default.post(name: .rexPaneBindingsChanged, object: gatewayUUID)
     }
 
+    func applyAvailability(of block: RexBlock) {
+        let id = block.blockId
+        guard let view = paneViews[id] else { return }
+        view.isRexPaneUnavailable = !block.isAvailable
+        if !block.isAvailable {
+            view.rexPaneLabel = block.availability?.message ?? String(localized: "Pane unavailable")
+            input.discardPending(for: id)
+            tickets[id] = nil
+            blockStreams.removeValue(forKey: id)?.stop(end: true)
+            if let session = paneSessions[id] {
+                session.isUnavailable = true
+                session.isStreamLive = false
+                session.resizes = RexResizeQueue()
+                session.lastSentTheme = nil
+                session.lastSentFocus = nil
+                view.resetTypingPrediction()
+            }
+        } else if let session = paneSessions[id], session.isUnavailable {
+            session.isUnavailable = false
+            attach(session)
+        }
+    }
+
     private func attach(_ session: RexPaneSession) {
         let blockID = session.blockID
         guard isActive, let channel, let transport, blockStreams[blockID] == nil,
+              block(sessionID: session.sessionID, blockID: blockID)?.isAvailable == true,
               let view = paneViews[blockID], !Ghostty.isAppBackgroundedAtomic else { return }
 
         // Request ownership and the latest layout before opening the stream.
@@ -144,6 +169,8 @@ extension RexController {
             streamGridDidChange(session, cols: cols, rows: rows, ownedHere: owner != nil && owner == clientID, hold: hold)
         case .childExited:
             break
+        case .echoed(let sentBefore):
+            paneViews[blockID]?.noteTypingPredictionEchoed(sentBefore: sentBefore)
         case .ended(let message):
             blockStreams.removeValue(forKey: blockID)
             session.isStreamLive = false
@@ -168,7 +195,7 @@ extension RexController {
         // The grid the surface's terminal is at now. A terminal too busy to
         // say counts as not there yet: the size last asked of it may still
         // be on its way.
-        let terminal = view.rexTerminalGrid
+        let terminal = view.appliedTerminalGrid
         if session.ownSize == nil, view.herdrTargetGrid == nil, let size = view.surfaceSize {
             reportOwnGrid(for: session, cols: Int(size.columns), rows: Int(size.rows),
                           cellWidthPx: Int(size.cell_width_px), cellHeightPx: Int(size.cell_height_px))
@@ -202,6 +229,8 @@ extension RexController {
     /// shell's own report can be missing, or describe another machine it
     /// has connected to; the server looks at the process itself.
     func refreshWorkingDirectory(for binding: Ghostty.TerminalView.RexPaneBinding) async -> String? {
+        guard let target = block(for: binding), target.isAvailable,
+              target.creatorName == Rex.terminalCreator else { return blockDirectories[binding.blockID] }
         guard isActive, let channel else { return blockDirectories[binding.blockID] }
         let reply = try? await channel.request(
             RexTerminalMethod.process,
@@ -220,14 +249,29 @@ extension RexController {
         if let view = paneViews[blockID] { AgentAttentionCenter.shared.notePwdChanged(terminal: view) }
     }
 
-    /// A pane's connection can run a command where this server's files are:
-    /// the server is on this machine, or a terminal's connection carries it.
-    var reachesHostThroughPane: Bool { endpoint.isLocal || gatewayTerminal != nil }
+    func block(sessionID: String, blockID: String) -> RexBlock? {
+        views[sessionID]?.windows.lazy.flatMap(\.layers).flatMap(\.blocks).first { $0.blockId == blockID }
+    }
+
+    func block(for binding: Ghostty.TerminalView.RexPaneBinding) -> RexBlock? {
+        block(sessionID: binding.sessionID, blockID: binding.blockID)
+    }
+
+    /// A pane binding captures placement when the view is projected. Keep
+    /// that host boundary even while the live view is being replaced.
+    func reachesHostThroughPane(_ pane: Ghostty.TerminalView) -> Bool {
+        guard let binding = pane.rexPaneBinding, binding.gatewayUUID == gatewayUUID,
+              binding.host == nil, block(for: binding)?.isAvailable != false else { return false }
+        return endpoint.isLocal || gatewayTerminal != nil
+    }
 
     /// The machine the blocks' directories are on, as project lookups key
     /// it. A server no pane reaches gets a key of its own, so its paths are
     /// never taken for this device's.
-    var projectHostKey: String {
+    func projectHostKey(for pane: Ghostty.TerminalView) -> String {
+        if let binding = pane.rexPaneBinding, let host = binding.host {
+            return "\(endpoint.storeKey)/\(block(for: binding)?.hostId ?? host)"
+        }
         if let gatewayTerminal { return AgentAttentionCenter.hostKey(for: gatewayTerminal) }
         return endpoint.isLocal ? AgentAttentionCenter.localHostKey : endpoint.storeKey
     }
@@ -276,7 +320,7 @@ extension RexController {
     /// Keys are held while the connection is down. While it is up, a pane
     /// whose stream ended shows a stale screen: nothing typed there is sent.
     private func acceptsInput(for session: RexPaneSession) -> Bool {
-        guard acceptsInput else { return false }
+        guard acceptsInput, !session.isUnavailable else { return false }
         return !isActive || session.isStreamLive || blockStreams[session.blockID] != nil
     }
 
@@ -289,6 +333,13 @@ extension RexController {
         input.enqueue(
             [prefix.isEmpty ? .key(key) : .sequenceKey(key, prefix: prefix)],
             sessionID: session.sessionID, blockID: session.blockID)
+    }
+
+    func paste(_ text: String, from session: RexPaneSession) -> Bool {
+        guard isActive, acceptsInput(for: session),
+              let target = block(sessionID: session.sessionID, blockID: session.blockID),
+              target.isTerminal else { return false }
+        return input.paste(text, sessionID: session.sessionID, blockID: session.blockID)
     }
 
     /// Bytes the app typed for the user.
@@ -311,15 +362,20 @@ extension RexController {
     /// The server keeps each client's last size and uses the owner's, so the
     /// size is always reported, owner or not.
     func reportOwnGrid(for session: RexPaneSession, cols: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) {
-        guard cols > 0, rows > 0 else { return }
         let cell = cellWidthPx > 0 && cellHeightPx > 0
         let size = RexTerminalMethod.Resize(
             columns: cols, rows: rows,
             cellWidthPx: cell ? cellWidthPx : nil, cellHeightPx: cell ? cellHeightPx : nil)
+        reportOwnGrid(for: session, size: size)
+    }
+
+    func reportOwnGrid(for session: RexPaneSession, size: RexTerminalMethod.Resize) {
+        guard size.columns > 0, size.rows > 0 else { return }
         session.ownSize = size
         // The surface can report its constructor's provisional grid before
         // start(). Attach samples the current surface when the session starts.
-        guard isActive, let channel, paneSessions[session.blockID] === session else { return }
+        guard isActive, let channel, paneSessions[session.blockID] === session,
+              block(sessionID: session.sessionID, blockID: session.blockID)?.isAvailable == true else { return }
         if let next = session.resizes.enqueue(size) {
             sendResize(next, for: session, on: channel)
         }
@@ -327,8 +383,11 @@ extension RexController {
 
     private func sendResize(_ size: RexTerminalMethod.Resize, for session: RexPaneSession, on channel: RexControlChannel) {
         let sessionID = session.sessionID
-        let response = channel.send(RexTerminalMethod.resize, RexBlockCall(
-            sessionId: sessionID, blockId: session.blockID, args: size))
+        guard let response = channel.rendererCall("resize", RexBlockCall(
+            sessionId: sessionID, blockId: session.blockID, args: size)) else {
+            _ = session.resizes.completed(success: false)
+            return
+        }
         Task { [weak self, weak session] in
             let reply = try? await channel.reply(to: response, as: RexEmptyPayload.self)
             guard let self, let session, self.channel === channel,
@@ -343,14 +402,15 @@ extension RexController {
     /// color and light-or-dark queries from what the block's owner reported,
     /// and like the size it keeps each client's report for when it owns.
     func sendTheme(for session: RexPaneSession) {
-        guard isActive, let channel, let view = paneViews[session.blockID] else { return }
+        guard isActive, let channel, let view = paneViews[session.blockID],
+              block(sessionID: session.sessionID, blockID: session.blockID)?.isAvailable == true else { return }
         // Captured from the surface's config on every theme change; a pane
         // attaching before its first config push asks for it directly.
         if view.herdrHostTheme == nil { view.herdrHostTheme = ghosttyApp?.hostTheme(for: view) }
         guard let theme = view.herdrHostTheme, session.lastSentTheme != theme else { return }
         session.lastSentTheme = theme
         func rgb(_ color: HerdrHostTheme.RGB) -> RexTerminalMethod.SetTheme.RGB { (color.r, color.g, color.b) }
-        _ = channel.send(RexTerminalMethod.setTheme, RexBlockCall(
+        _ = channel.rendererCall("set_theme", RexBlockCall(
             sessionId: session.sessionID,
             blockId: session.blockID,
             args: RexTerminalMethod.SetTheme(
@@ -394,7 +454,8 @@ extension RexController {
 
     /// The user is working in this pane: its block follows this client.
     func takeOwnership(of session: RexPaneSession) {
-        guard isActive, let channel, let clientID, blockOwners[session.blockID] != clientID else { return }
+        guard isActive, let channel, let clientID, blockOwners[session.blockID] != clientID,
+              block(sessionID: session.sessionID, blockID: session.blockID)?.isAvailable == true else { return }
         let blockID = session.blockID
         blockOwners[blockID] = clientID
         _ = channel.send("session.own_block", RexOwnBlock(
@@ -408,9 +469,10 @@ extension RexController {
     /// The tab showing changed: its panes' blocks follow this client.
     func selectedTabDidChange() {
         guard let tabsModel, let selected = tabsModel.selectedTabID else { return }
+        updateGatewayTabVisibility()
         if let tab = tabsModel.selectedTab, tab.rexGatewayUUID == gatewayUUID, let id = tab.rexSessionId {
             refreshGatewayGroup()
-            RexSessionStore.setSessionID(id, for: endpoint.storeKey)
+            RexSessionStore.setSessionID(id, for: sessionStoreKey)
         }
         guard isActive else { return }
         for (blockID, view) in paneViews where view.containingTabID == selected {
@@ -462,7 +524,7 @@ extension RexController {
     /// no snapshot carries. The server's events for the block wait until
     /// the answer is in.
     func readProgramStatus(for binding: Ghostty.TerminalView.RexPaneBinding) {
-        guard isActive, let channel else { return }
+        guard isActive, let channel, block(for: binding)?.creatorName == Rex.terminalCreator else { return }
         let blockID = binding.blockID
         let read = UUID()
         programStatusReads[blockID] = (read, programStatusReads[blockID]?.events ?? [])

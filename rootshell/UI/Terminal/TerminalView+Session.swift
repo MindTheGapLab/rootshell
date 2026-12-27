@@ -211,7 +211,7 @@ extension Ghostty.TerminalView {
         }
         if let trailer, !trailer.isEmpty {
             outputPipeline.writeRestoreTrailer(trailer)
-            didQueueScrollbackRestoreReplay()
+            didQueueScrollbackRestoreReplay(completeSnapshot: TerminalRestorationSnapshot.isReplay(trailer))
         }
     }
 
@@ -420,7 +420,7 @@ extension Ghostty.TerminalView {
                 // Everything the gate buffered while we waited for `.running`
                 // lands now — hold the mute until it has actually drained.
                 TerminalBellSuppressor.suppress(uuid, untilDrained: outputPipeline)
-                didQueueScrollbackRestoreReplay()
+                didQueueScrollbackRestoreReplay(completeSnapshot: trailer.map(TerminalRestorationSnapshot.isReplay) ?? false)
             }
         } else {
             // Top-level `.trzsz` (pendingScrollbackRestore-driven) or any
@@ -435,7 +435,7 @@ extension Ghostty.TerminalView {
     /// Ensures the restore replay's final cursor positioning is rendered after
     /// Ghostty has parsed the saved bytes and any gated live output, and
     /// keeps the surface from being saved until then.
-    func didQueueScrollbackRestoreReplay() {
+    func didQueueScrollbackRestoreReplay(completeSnapshot: Bool = false) {
         let pipe = outputPipeline.bufferedWriter.pipePosition.pipe
         scrollbackRestoreReplayPipe = pipe
         scrollbackRestoreReplayGeneration &+= 1
@@ -447,6 +447,9 @@ extension Ghostty.TerminalView {
                 guard await self?.restoreReplayWasParsed(pipe: pipe, generation: generation) == true,
                       let self else { return }
                 self.flushPostScrollbackRestoreRender()
+                if completeSnapshot {
+                    ScrollbackPersistenceManager.shared.didParseLateSnapshot(for: self)
+                }
                 self.scrollbackRestoreReplayPipe = nil
                 #if targetEnvironment(macCatalyst)
                 self.reopenedScrollback = nil
@@ -796,7 +799,8 @@ extension Ghostty.TerminalView {
                         let target = RexEndpoint.target(ssh: self.connectionConfig.underlyingSSHConfig,
                                                         kind: session.rexKind, socketPath: session.rexSocketPath)
                         return RexController.reusableController(
-                            for: target, on: current, instanceID: session.rexInstanceID) != nil
+                            for: target, on: current, instanceID: session.rexInstanceID,
+                            hostLabel: session.rexHostLabel) != nil
                     }
                     result = SessionDiscoveryResult(
                         sessions: sessions,
@@ -1149,7 +1153,8 @@ extension Ghostty.TerminalView {
             // and the chosen session's windows open as tabs.
             if allowsHerdrControlDiscoveryAttach {
                 startRex(sessionLabel: nil, sessionID: session.rexSessionID,
-                         kind: session.rexKind, socketPath: session.rexSocketPath, instanceID: session.rexInstanceID)
+                         kind: session.rexKind, socketPath: session.rexSocketPath, instanceID: session.rexInstanceID,
+                         hostLabel: session.rexHostLabel)
             }
             dismissSessionDiscovery()
             return
@@ -1193,6 +1198,22 @@ extension Ghostty.TerminalView {
 
     func manualReconnect() {
         sessionController.manualReconnect()
+    }
+
+    /// Tries again if auto-reconnect gave up. A tmux pane retries its gateway,
+    /// a Rex pane its connection.
+    func retryIfReconnectGaveUp() -> Bool {
+        if isRexPane {
+            guard let controller = RexController.controller(for: self), case .failed = controller.phase else { return false }
+            controller.retryNow()
+            return true
+        }
+        let owner = tmuxPaneBinding.flatMap {
+            TmuxWindowRegistry.gatewayView(ownerTerminalUUID: $0.parentUUID)
+        } ?? self
+        guard case .manualReconnectRequired = owner.reconnectionManager?.state else { return false }
+        owner.manualReconnect()
+        return true
     }
 
     func cancelReconnection() {

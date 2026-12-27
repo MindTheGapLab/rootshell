@@ -268,8 +268,6 @@ struct SettingsConnectionsSection: View {
     @ObservedObject var kubernetesManager = KubernetesClusterManager.shared
     @ObservedObject var cloudAccountManager = CloudAccountManager.shared
     @ObservedObject var wifiAPAccountManager = WiFiAPAccountManager.shared
-    @Setting(Settings.Multiplexer.tmuxSessionName) private var tmuxSessionName
-    @Setting(Settings.Multiplexer.tmuxCustomCommand) private var tmuxCustomCommand
     @Setting(Settings.Transfer.attachmentUploadConfirm) private var attachmentUploadConfirm
     @Setting(Settings.Transfer.attachmentUploadFormat) private var attachmentUploadFormat
     @Setting(Settings.Roam.holePunch) private var roamHolePunch
@@ -277,14 +275,6 @@ struct SettingsConnectionsSection: View {
 
     private var uploadSettingsSummary: String {
         attachmentUploadConfirm ? String(localized: "Ask", comment: "Uploads setting summary: prompt each time") : attachmentUploadFormat.displayName
-    }
-
-    private var multiplexerSettingsSummary: String {
-        if !tmuxCustomCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "Custom"
-        }
-        let name = tmuxSessionName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return name.isEmpty ? "main" : name
     }
 
     var body: some View {
@@ -314,6 +304,11 @@ struct SettingsConnectionsSection: View {
         Section {
             NavigationLink(value: SettingsSearchDestination.sshKeys) {
                 hubRow("key", Text("SSH Keys"), value: count(sshKeyManager.savedKeys.count))
+            }
+            .themedRow()
+
+            NavigationLink(value: SettingsSearchDestination.yubiKey) {
+                hubRow("key.viewfinder", Text("YubiKey"), value: count(sshKeyManager.savedKeys.count { $0.yubiKeyInfo != nil }))
             }
             .themedRow()
 
@@ -377,7 +372,7 @@ struct SettingsConnectionsSection: View {
             .settingGroupContextMenu(.connections)
 
             NavigationLink(value: SettingsSearchDestination.multiplexers) {
-                hubRow("rectangle.split.2x1", Text("Multiplexers"), pin: .multiplexer, value: multiplexerSettingsSummary)
+                hubRow("rectangle.split.2x1", Text("Multiplexers"), pin: .multiplexer)
             }
             .themedRow()
             .settingGroupContextMenu(.multiplexer)
@@ -894,6 +889,7 @@ struct SettingsNotificationsContent: View {
                 // entry points always show the same policy.
                 NavigationLink {
                     AgentNotificationPolicyPickerView()
+                        .settingsCloseItem()
                 } label: {
                     HStack(spacing: 12) {
                         SettingsIcon(systemName: "bell.and.waves.left.and.right")
@@ -920,6 +916,7 @@ struct SettingsNotificationsContent: View {
                 // both entry points always show the same policy.
                 NavigationLink {
                     TaskNotificationPolicyPickerView()
+                        .settingsCloseItem()
                 } label: {
                     HStack(spacing: 12) {
                         SettingsIcon(systemName: "clock.badge.checkmark")
@@ -1093,6 +1090,7 @@ struct SettingsAboutSection: View {
         // the tap-count gesture above rather than by a visible row.
         .navigationDestination(isPresented: showDebugSettings) {
             DebugSettingsView()
+                .settingsCloseItem()
         }
         .navigationTitle("About")
         .navigationBarTitleDisplayMode(.inline)

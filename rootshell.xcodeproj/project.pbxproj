@@ -115,6 +115,7 @@
 		47AC7E5700000000000000A7 /* rootshell/Features/Herdr/HerdrReplyFilter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AC7E5700000000000000B7 /* rootshell/Features/Herdr/HerdrReplyFilter.swift */; };
 		47AC7E5700000000000000A8 /* rootshell/Core/Terminal/TerminalGridReports.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AC7E5700000000000000B8 /* rootshell/Core/Terminal/TerminalGridReports.swift */; };
 		47AC7E5700000000000000A9 /* rootshell/Core/Foundation/ByteSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AC7E5700000000000000B9 /* rootshell/Core/Foundation/ByteSearch.swift */; };
+		47AC7E5700000000000000FA /* rootshell/Core/Foundation/Dictionary+FirstWins.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AC7E5700000000000000FB /* rootshell/Core/Foundation/Dictionary+FirstWins.swift */; };
 		47AC7E57000000000000C7A1 /* rootshell/Features/KVM/Protocol/KVMHIDFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AC7E57000000000000C7B1 /* rootshell/Features/KVM/Protocol/KVMHIDFrame.swift */; };
 		47AC7E57000000000000C7A2 /* rootshell/Features/KVM/Protocol/KVMKeyMap.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AC7E57000000000000C7B2 /* rootshell/Features/KVM/Protocol/KVMKeyMap.swift */; };
 		47AC7E57000000000000C7A3 /* rootshell/Features/KVM/Protocol/KVMMediaFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AC7E57000000000000C7B3 /* rootshell/Features/KVM/Protocol/KVMMediaFrame.swift */; };
@@ -139,6 +140,13 @@
 		47AC7E57000000000000CB05 /* rootshell/UI/Keyboard/TerminalTouchKeyboardLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AC7E57000000000000CB06 /* rootshell/UI/Keyboard/TerminalTouchKeyboardLayout.swift */; };
 		47AC7E57000000000000CD01 /* rootshell/UI/Overlays/SessionPickerGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AC7E57000000000000CD02 /* rootshell/UI/Overlays/SessionPickerGeometry.swift */; };
 		47AC7E57000000000000CE91 /* rootshell/UI/Terminal/PaneCursorTransition.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AC7E57000000000000CE92 /* rootshell/UI/Terminal/PaneCursorTransition.swift */; };
+		47AC7E57000000000000D1A0 /* rootshell/Features/SSH/Keys/YubiKey/PIVHybridKey.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AC7E57000000000000D1B0 /* rootshell/Features/SSH/Keys/YubiKey/PIVHybridKey.swift */; };
+		47AC7E57000000000000D1A1 /* rootshell/Features/SSH/Keys/YubiKey/PIVHybridStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AC7E57000000000000D1B1 /* rootshell/Features/SSH/Keys/YubiKey/PIVHybridStorage.swift */; };
+		47AC7E57000000000000D1A2 /* rootshell/Features/SSH/Keys/YubiKey/YubiKeyModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AC7E57000000000000D1B2 /* rootshell/Features/SSH/Keys/YubiKey/YubiKeyModels.swift */; };
+		47AC7E57000000000000D1A3 /* rootshell/Features/SSH/Keys/YubiKey/YubiKeyError.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AC7E57000000000000D1B3 /* rootshell/Features/SSH/Keys/YubiKey/YubiKeyError.swift */; };
+		47AC7E57000000000000D1A4 /* rootshell/Features/SSH/Agent/Local/SSHAgentWireCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AC7E57000000000000D1B4 /* rootshell/Features/SSH/Agent/Local/SSHAgentWireCodec.swift */; };
+		47AC7E57000000000000D2A0 /* Citadel in Frameworks */ = {isa = PBXBuildFile; productRef = 4739D0592ED3A4F4000EE57A /* Citadel */; };
+		47AC7E57000000000000D2A1 /* YubiKit in Frameworks */ = {isa = PBXBuildFile; productRef = 4747A10A2F2ADF800080DE63 /* YubiKit */; };
 		47AC7E57000000000000DA01 /* rootshell/Features/Transfer/Attachments/PasteAttachment.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AC7E57000000000000DA02 /* rootshell/Features/Transfer/Attachments/PasteAttachment.swift */; };
 		47AC7E57000000000000DC01 /* rootshell/Features/Dictation/Core/DictationFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AC7E57000000000000DC02 /* rootshell/Features/Dictation/Core/DictationFormatter.swift */; };
 		47AC7E57000000000000DC03 /* rootshell/Features/Dictation/Core/DictationVocabulary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AC7E57000000000000DC04 /* rootshell/Features/Dictation/Core/DictationVocabulary.swift */; };
@@ -202,13 +210,25 @@
 		47AF05A00000000000000A03 /* rootshell/Features/ProgramIdentity/ProgramCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AF05A00000000000000B03 /* rootshell/Features/ProgramIdentity/ProgramCatalog.swift */; };
 		47AF05A00000000000000A04 /* rootshell/Features/ProgramIdentity/ShellProgramReports.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AF05A00000000000000B04 /* rootshell/Features/ProgramIdentity/ShellProgramReports.swift */; };
 		47AF05A00000000000000A05 /* rootshell/Features/ProgramIdentity/ShellProgramReportEncoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AF05A00000000000000B05 /* rootshell/Features/ProgramIdentity/ShellProgramReportEncoder.swift */; };
+		47AF05A00000000000000A06 /* rootshell/Features/ProgramIdentity/LocalForegroundPoller.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AF05A00000000000000B06 /* rootshell/Features/ProgramIdentity/LocalForegroundPoller.swift */; };
 		47AF06430000000000000B01 /* rootshell/Features/ListeningPorts/RemotePort.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AF06430000000000000A01 /* rootshell/Features/ListeningPorts/RemotePort.swift */; };
 		47AF06430000000000000B02 /* rootshell/Features/ListeningPorts/RemotePortScanCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AF06430000000000000A02 /* rootshell/Features/ListeningPorts/RemotePortScanCommand.swift */; };
 		47AF06500000000000000A01 /* rootshell/Features/Tmux/TmuxLocalFocusGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AF06500000000000000B01 /* rootshell/Features/Tmux/TmuxLocalFocusGate.swift */; };
 		47AF06510000000000000A01 /* rootshell/Features/Tmux/TmuxGatewayJobGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AF06510000000000000B01 /* rootshell/Features/Tmux/TmuxGatewayJobGuard.swift */; };
 		47AF06A10000000000000A01 /* rootshell/Core/Terminal/TerminalPaneMetadata.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AF06A10000000000000B01 /* rootshell/Core/Terminal/TerminalPaneMetadata.swift */; };
 		47AF07890000000000000B01 /* rootshell/Core/Shell/CursorTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AF07890000000000000A01 /* rootshell/Core/Shell/CursorTracker.swift */; };
+		47AF07900000000000000B01 /* rootshell/Core/Terminal/HistoryManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AF07900000000000000A01 /* rootshell/Core/Terminal/HistoryManager.swift */; };
 		47AF08540000000000000A01 /* rootshell/Features/Mosh/Config/MoshPortRange.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AF08540000000000000B01 /* rootshell/Features/Mosh/Config/MoshPortRange.swift */; };
+		47AF08950000000000000A01 /* rootshell/Features/Rex/RexFocusGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AF08950000000000000B01 /* rootshell/Features/Rex/RexFocusGate.swift */; };
+		47AF08950000000000000A02 /* rootshell/Core/Terminal/SplitTree.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AF08950000000000000B02 /* rootshell/Core/Terminal/SplitTree.swift */; };
+		47AF0C8B0000000000000A01 /* rootshell/Features/Mosh/Errors/MoshError.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AF0C8B0000000000000B01 /* rootshell/Features/Mosh/Errors/MoshError.swift */; };
+		47AF0C8B0000000000000A02 /* rootshell/Features/Mosh/Protocol/MoshProtocolConstants.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AF0C8B0000000000000B02 /* rootshell/Features/Mosh/Protocol/MoshProtocolConstants.swift */; };
+		47AF0C8B0000000000000A03 /* rootshell/Features/Mosh/Protocol/Crypto/MoshBase64Key.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AF0C8B0000000000000B03 /* rootshell/Features/Mosh/Protocol/Crypto/MoshBase64Key.swift */; };
+		47AF0C8B0000000000000A04 /* rootshell/Features/Mosh/Protocol/Crypto/MoshCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AF0C8B0000000000000B04 /* rootshell/Features/Mosh/Protocol/Crypto/MoshCrypto.swift */; };
+		47AF0C8B0000000000000A05 /* rootshell/Features/Mosh/Protocol/Crypto/MoshNonce.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AF0C8B0000000000000B05 /* rootshell/Features/Mosh/Protocol/Crypto/MoshNonce.swift */; };
+		47AF0C8B0000000000000A06 /* rootshell/Features/Mosh/Protocol/Crypto/MoshOCB.c in Sources */ = {isa = PBXBuildFile; fileRef = 47AF0C8B0000000000000B06 /* rootshell/Features/Mosh/Protocol/Crypto/MoshOCB.c */; };
+		47AF0C8B0000000000000A07 /* rootshell/Features/Mosh/Protocol/Crypto/MoshOCBCryptor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AF0C8B0000000000000B07 /* rootshell/Features/Mosh/Protocol/Crypto/MoshOCBCryptor.swift */; };
+		47AF0C8B0000000000000A08 /* rootshell/Features/Mosh/Client/Network/MoshProtocolCompression.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AF0C8B0000000000000B08 /* rootshell/Features/Mosh/Client/Network/MoshProtocolCompression.swift */; };
 		47AF0F1D0000000000000B01 /* rootshell/Core/Shell/InitialDirectoryCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AF0F1D0000000000000A01 /* rootshell/Core/Shell/InitialDirectoryCommand.swift */; };
 		47AF0F1D0000000000000B02 /* rootshell/Core/Terminal/TerminalTargetKey.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AF0F1D0000000000000A02 /* rootshell/Core/Terminal/TerminalTargetKey.swift */; };
 		47AF0F1D0000000000000B03 /* rootshell/Features/Tmux/TmuxCommandQuoting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AF0F1D0000000000000A03 /* rootshell/Features/Tmux/TmuxCommandQuoting.swift */; };
@@ -348,6 +368,7 @@
 		5245580000000000000000C4 /* rootshell/Features/Rex/RexCopyCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5245580000000000000000D4 /* rootshell/Features/Rex/RexCopyCommand.swift */; };
 		5245580000000000000000C5 /* rootshell/Features/Rex/RexScreenPaths.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5245580000000000000000D5 /* rootshell/Features/Rex/RexScreenPaths.swift */; };
 		5245580000000000000000C6 /* rootshell/Features/Rex/Protocol/RexKeyBindings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5245580000000000000000D6 /* rootshell/Features/Rex/Protocol/RexKeyBindings.swift */; };
+		5245580000000000000000E1 /* rootshell/Features/SSH/Discovery/RexSavedHostDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5245580000000000000000F1 /* rootshell/Features/SSH/Discovery/RexSavedHostDiscovery.swift */; };
 		56DC6F220B1EEFB3D6E09182 /* GhosttyKitAppStore in Frameworks */ = {isa = PBXBuildFile; productRef = 1F83B189B33FFF1BDDA28F6B /* GhosttyKitAppStore */; };
 		578D6F01AF094AFD41054637 /* ripgrep_ios in Frameworks */ = {isa = PBXBuildFile; platformFilters = (ios, xros, ); productRef = 47RGP0012F680000AABB0001 /* ripgrep_ios */; };
 		58C561D6471D9A73F6449307 /* Release-AppStore.xcconfig in Resources */ = {isa = PBXBuildFile; fileRef = 47511ACF2EDF598900696C18 /* Release-AppStore.xcconfig */; };
@@ -374,12 +395,20 @@
 		A5B221CDCC1085FC7B70D516 /* AppIconRadicalNord.icon in Resources */ = {isa = PBXBuildFile; fileRef = 47A100082F9D0BCD009B5D30 /* AppIconRadicalNord.icon */; };
 		A7C40E52334118891C3DBD23 /* AppIconRadicalRosePine.icon in Resources */ = {isa = PBXBuildFile; fileRef = 47A100092F9D0BCD009B5D30 /* AppIconRadicalRosePine.icon */; };
 		A9BBF874025632A0FE5F4495 /* SwiftkubeClient in Frameworks */ = {isa = PBXBuildFile; productRef = 477408A42ED5F6B60035CE92 /* SwiftkubeClient */; };
+		AA0130032F8A000000000003 /* nvim in Frameworks */ = {isa = PBXBuildFile; platformFilter = ios; productRef = AA0130022F8A000000000002 /* nvim */; };
+		AA0130042F8A000000000004 /* nvim in Frameworks */ = {isa = PBXBuildFile; platformFilter = ios; productRef = AA0130022F8A000000000002 /* nvim */; };
 		ACD412BF10A100221100AA01 /* rootshell/Features/Browser/Network/BrowserClientIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACD412BF10A100221100BB01 /* rootshell/Features/Browser/Network/BrowserClientIdentity.swift */; };
 		ACD412BF10A100221100AA02 /* rootshell/Features/HTTPCapture/CA/CaptureCertificateBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACD412BF10A100221100BB02 /* rootshell/Features/HTTPCapture/CA/CaptureCertificateBuilder.swift */; };
 		B309C92A24773E9EEAAD44F9 /* Wasm in Resources */ = {isa = PBXBuildFile; fileRef = 47WASM00000000000000001 /* Wasm */; platformFilters = (ios, xros, ); };
 		B3591BD73AB03C6E80CE17BC /* Debug-Standalone.xcconfig in Resources */ = {isa = PBXBuildFile; fileRef = 47511ACD2EDF598900696C18 /* Debug-Standalone.xcconfig */; };
 		B94DBCDE0D921F0B466A4BC0 /* shell-integration in CopyFiles */ = {isa = PBXBuildFile; fileRef = 477408652ED3F1880035CE92 /* shell-integration */; };
 		BC8D9C2CA7364122B84A32AA /* rootshell/Features/SSH/Views/ConnectionPlacementPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC8D9C2CA7364122B84A32BB /* rootshell/Features/SSH/Views/ConnectionPlacementPicker.swift */; };
+		BC8D9C2CA7364122B84A40AA /* rootshell/Features/SSH/Config/SSHConfig+AuthMethod.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC8D9C2CA7364122B84A40BB /* rootshell/Features/SSH/Config/SSHConfig+AuthMethod.swift */; };
+		BC8D9C2CA7364122B84A41AA /* rootshell/Features/SSH/Keys/SSHPasswordDraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC8D9C2CA7364122B84A41BB /* rootshell/Features/SSH/Keys/SSHPasswordDraft.swift */; };
+		BC8D9C2CA7364122B84A42AA /* rootshell/Features/SSH/Keys/SSHPasswordKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC8D9C2CA7364122B84A42BB /* rootshell/Features/SSH/Keys/SSHPasswordKeychain.swift */; };
+		BC8D9C2CA7364122B84A43AA /* rootshell/Features/SSH/Keys/SSHPasswordStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC8D9C2CA7364122B84A43BB /* rootshell/Features/SSH/Keys/SSHPasswordStorage.swift */; };
+		BC8D9C2CA7364122B84A50AA /* rootshell/Features/SSH/Keys/KeySecurityOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC8D9C2CA7364122B84A50BB /* rootshell/Features/SSH/Keys/KeySecurityOptions.swift */; };
+		BC8D9C2CA7364122B84A51AA /* rootshell/Features/SSH/Keys/SSHSavedPassword.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC8D9C2CA7364122B84A51BB /* rootshell/Features/SSH/Keys/SSHSavedPassword.swift */; };
 		C04E708DD052A9C9D380C0F0 /* helix-runtime in Resources */ = {isa = PBXBuildFile; fileRef = 474646252F3D90FC00AD763B /* helix-runtime */; platformFilters = (ios, xros, ); };
 		C08E8B37551F26BCF9EC3178 /* VPNTunnelExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 47VPN0032F460000BBCC0003 /* VPNTunnelExtension.appex */; platformFilters = (ios, xros, ); settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		C0A366EEF417DB1E3BDE5874 /* AppIconCRT.icon in Resources */ = {isa = PBXBuildFile; fileRef = 477738D62F9D0B6F009B5D30 /* AppIconCRT.icon */; };
@@ -725,6 +754,7 @@
 		47AC7E5700000000000000B7 /* rootshell/Features/Herdr/HerdrReplyFilter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/Herdr/HerdrReplyFilter.swift; sourceTree = SOURCE_ROOT; };
 		47AC7E5700000000000000B8 /* rootshell/Core/Terminal/TerminalGridReports.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Core/Terminal/TerminalGridReports.swift; sourceTree = SOURCE_ROOT; };
 		47AC7E5700000000000000B9 /* rootshell/Core/Foundation/ByteSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Core/Foundation/ByteSearch.swift; sourceTree = SOURCE_ROOT; };
+		47AC7E5700000000000000FB /* rootshell/Core/Foundation/Dictionary+FirstWins.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "rootshell/Core/Foundation/Dictionary+FirstWins.swift"; sourceTree = SOURCE_ROOT; };
 		47AC7E57000000000000C7B1 /* rootshell/Features/KVM/Protocol/KVMHIDFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/KVM/Protocol/KVMHIDFrame.swift; sourceTree = SOURCE_ROOT; };
 		47AC7E57000000000000C7B2 /* rootshell/Features/KVM/Protocol/KVMKeyMap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/KVM/Protocol/KVMKeyMap.swift; sourceTree = SOURCE_ROOT; };
 		47AC7E57000000000000C7B3 /* rootshell/Features/KVM/Protocol/KVMMediaFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/KVM/Protocol/KVMMediaFrame.swift; sourceTree = SOURCE_ROOT; };
@@ -749,6 +779,11 @@
 		47AC7E57000000000000CB06 /* rootshell/UI/Keyboard/TerminalTouchKeyboardLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/UI/Keyboard/TerminalTouchKeyboardLayout.swift; sourceTree = SOURCE_ROOT; };
 		47AC7E57000000000000CD02 /* rootshell/UI/Overlays/SessionPickerGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/UI/Overlays/SessionPickerGeometry.swift; sourceTree = SOURCE_ROOT; };
 		47AC7E57000000000000CE92 /* rootshell/UI/Terminal/PaneCursorTransition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/UI/Terminal/PaneCursorTransition.swift; sourceTree = SOURCE_ROOT; };
+		47AC7E57000000000000D1B0 /* rootshell/Features/SSH/Keys/YubiKey/PIVHybridKey.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/SSH/Keys/YubiKey/PIVHybridKey.swift; sourceTree = SOURCE_ROOT; };
+		47AC7E57000000000000D1B1 /* rootshell/Features/SSH/Keys/YubiKey/PIVHybridStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/SSH/Keys/YubiKey/PIVHybridStorage.swift; sourceTree = SOURCE_ROOT; };
+		47AC7E57000000000000D1B2 /* rootshell/Features/SSH/Keys/YubiKey/YubiKeyModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/SSH/Keys/YubiKey/YubiKeyModels.swift; sourceTree = SOURCE_ROOT; };
+		47AC7E57000000000000D1B3 /* rootshell/Features/SSH/Keys/YubiKey/YubiKeyError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/SSH/Keys/YubiKey/YubiKeyError.swift; sourceTree = SOURCE_ROOT; };
+		47AC7E57000000000000D1B4 /* rootshell/Features/SSH/Agent/Local/SSHAgentWireCodec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/SSH/Agent/Local/SSHAgentWireCodec.swift; sourceTree = SOURCE_ROOT; };
 		47AC7E57000000000000DA02 /* rootshell/Features/Transfer/Attachments/PasteAttachment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/Transfer/Attachments/PasteAttachment.swift; sourceTree = SOURCE_ROOT; };
 		47AC7E57000000000000DC02 /* rootshell/Features/Dictation/Core/DictationFormatter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/Dictation/Core/DictationFormatter.swift; sourceTree = SOURCE_ROOT; };
 		47AC7E57000000000000DC04 /* rootshell/Features/Dictation/Core/DictationVocabulary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/Dictation/Core/DictationVocabulary.swift; sourceTree = SOURCE_ROOT; };
@@ -803,13 +838,25 @@
 		47AF05A00000000000000B03 /* rootshell/Features/ProgramIdentity/ProgramCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/ProgramIdentity/ProgramCatalog.swift; sourceTree = SOURCE_ROOT; };
 		47AF05A00000000000000B04 /* rootshell/Features/ProgramIdentity/ShellProgramReports.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/ProgramIdentity/ShellProgramReports.swift; sourceTree = SOURCE_ROOT; };
 		47AF05A00000000000000B05 /* rootshell/Features/ProgramIdentity/ShellProgramReportEncoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/ProgramIdentity/ShellProgramReportEncoder.swift; sourceTree = SOURCE_ROOT; };
+		47AF05A00000000000000B06 /* rootshell/Features/ProgramIdentity/LocalForegroundPoller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/ProgramIdentity/LocalForegroundPoller.swift; sourceTree = SOURCE_ROOT; };
 		47AF06430000000000000A01 /* rootshell/Features/ListeningPorts/RemotePort.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/ListeningPorts/RemotePort.swift; sourceTree = SOURCE_ROOT; };
 		47AF06430000000000000A02 /* rootshell/Features/ListeningPorts/RemotePortScanCommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/ListeningPorts/RemotePortScanCommand.swift; sourceTree = SOURCE_ROOT; };
 		47AF06500000000000000B01 /* rootshell/Features/Tmux/TmuxLocalFocusGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/Tmux/TmuxLocalFocusGate.swift; sourceTree = SOURCE_ROOT; };
 		47AF06510000000000000B01 /* rootshell/Features/Tmux/TmuxGatewayJobGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/Tmux/TmuxGatewayJobGuard.swift; sourceTree = SOURCE_ROOT; };
 		47AF06A10000000000000B01 /* rootshell/Core/Terminal/TerminalPaneMetadata.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Core/Terminal/TerminalPaneMetadata.swift; sourceTree = SOURCE_ROOT; };
 		47AF07890000000000000A01 /* rootshell/Core/Shell/CursorTracker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Core/Shell/CursorTracker.swift; sourceTree = SOURCE_ROOT; };
+		47AF07900000000000000A01 /* rootshell/Core/Terminal/HistoryManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Core/Terminal/HistoryManager.swift; sourceTree = SOURCE_ROOT; };
 		47AF08540000000000000B01 /* rootshell/Features/Mosh/Config/MoshPortRange.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/Mosh/Config/MoshPortRange.swift; sourceTree = SOURCE_ROOT; };
+		47AF08950000000000000B01 /* rootshell/Features/Rex/RexFocusGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/Rex/RexFocusGate.swift; sourceTree = SOURCE_ROOT; };
+		47AF08950000000000000B02 /* rootshell/Core/Terminal/SplitTree.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Core/Terminal/SplitTree.swift; sourceTree = SOURCE_ROOT; };
+		47AF0C8B0000000000000B01 /* rootshell/Features/Mosh/Errors/MoshError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/Mosh/Errors/MoshError.swift; sourceTree = SOURCE_ROOT; };
+		47AF0C8B0000000000000B02 /* rootshell/Features/Mosh/Protocol/MoshProtocolConstants.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/Mosh/Protocol/MoshProtocolConstants.swift; sourceTree = SOURCE_ROOT; };
+		47AF0C8B0000000000000B03 /* rootshell/Features/Mosh/Protocol/Crypto/MoshBase64Key.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/Mosh/Protocol/Crypto/MoshBase64Key.swift; sourceTree = SOURCE_ROOT; };
+		47AF0C8B0000000000000B04 /* rootshell/Features/Mosh/Protocol/Crypto/MoshCrypto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/Mosh/Protocol/Crypto/MoshCrypto.swift; sourceTree = SOURCE_ROOT; };
+		47AF0C8B0000000000000B05 /* rootshell/Features/Mosh/Protocol/Crypto/MoshNonce.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/Mosh/Protocol/Crypto/MoshNonce.swift; sourceTree = SOURCE_ROOT; };
+		47AF0C8B0000000000000B06 /* rootshell/Features/Mosh/Protocol/Crypto/MoshOCB.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = rootshell/Features/Mosh/Protocol/Crypto/MoshOCB.c; sourceTree = SOURCE_ROOT; };
+		47AF0C8B0000000000000B07 /* rootshell/Features/Mosh/Protocol/Crypto/MoshOCBCryptor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/Mosh/Protocol/Crypto/MoshOCBCryptor.swift; sourceTree = SOURCE_ROOT; };
+		47AF0C8B0000000000000B08 /* rootshell/Features/Mosh/Client/Network/MoshProtocolCompression.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/Mosh/Client/Network/MoshProtocolCompression.swift; sourceTree = SOURCE_ROOT; };
 		47AF0F1D0000000000000A01 /* rootshell/Core/Shell/InitialDirectoryCommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Core/Shell/InitialDirectoryCommand.swift; sourceTree = SOURCE_ROOT; };
 		47AF0F1D0000000000000A02 /* rootshell/Core/Terminal/TerminalTargetKey.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Core/Terminal/TerminalTargetKey.swift; sourceTree = SOURCE_ROOT; };
 		47AF0F1D0000000000000A03 /* rootshell/Features/Tmux/TmuxCommandQuoting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/Tmux/TmuxCommandQuoting.swift; sourceTree = SOURCE_ROOT; };
@@ -886,12 +933,19 @@
 		5245580000000000000000D4 /* rootshell/Features/Rex/RexCopyCommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/Rex/RexCopyCommand.swift; sourceTree = SOURCE_ROOT; };
 		5245580000000000000000D5 /* rootshell/Features/Rex/RexScreenPaths.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/Rex/RexScreenPaths.swift; sourceTree = SOURCE_ROOT; };
 		5245580000000000000000D6 /* rootshell/Features/Rex/Protocol/RexKeyBindings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/Rex/Protocol/RexKeyBindings.swift; sourceTree = SOURCE_ROOT; };
+		5245580000000000000000F1 /* rootshell/Features/SSH/Discovery/RexSavedHostDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/SSH/Discovery/RexSavedHostDiscovery.swift; sourceTree = SOURCE_ROOT; };
 		6D9C9E0DD34BCFA9DA3B41BB /* rootshell/Features/ExternalDisplay/ExternalPreviewLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/ExternalDisplay/ExternalPreviewLayout.swift; sourceTree = SOURCE_ROOT; };
 		863ACE57000000000000C7BD /* rootshell/Features/VNC/Views/VNCPictureLifecycle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/VNC/Views/VNCPictureLifecycle.swift; sourceTree = SOURCE_ROOT; };
 		992A6D1173F54B70A4EDBA3E /* joe */ = {isa = PBXFileReference; lastKnownFileType = folder; name = joe; path = Resources/joe; sourceTree = "<group>"; };
 		ACD412BF10A100221100BB01 /* rootshell/Features/Browser/Network/BrowserClientIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/Browser/Network/BrowserClientIdentity.swift; sourceTree = SOURCE_ROOT; };
 		ACD412BF10A100221100BB02 /* rootshell/Features/HTTPCapture/CA/CaptureCertificateBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/HTTPCapture/CA/CaptureCertificateBuilder.swift; sourceTree = SOURCE_ROOT; };
 		BC8D9C2CA7364122B84A32BB /* rootshell/Features/SSH/Views/ConnectionPlacementPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/SSH/Views/ConnectionPlacementPicker.swift; sourceTree = SOURCE_ROOT; };
+		BC8D9C2CA7364122B84A40BB /* rootshell/Features/SSH/Config/SSHConfig+AuthMethod.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "rootshell/Features/SSH/Config/SSHConfig+AuthMethod.swift"; sourceTree = SOURCE_ROOT; };
+		BC8D9C2CA7364122B84A41BB /* rootshell/Features/SSH/Keys/SSHPasswordDraft.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/SSH/Keys/SSHPasswordDraft.swift; sourceTree = SOURCE_ROOT; };
+		BC8D9C2CA7364122B84A42BB /* rootshell/Features/SSH/Keys/SSHPasswordKeychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/SSH/Keys/SSHPasswordKeychain.swift; sourceTree = SOURCE_ROOT; };
+		BC8D9C2CA7364122B84A43BB /* rootshell/Features/SSH/Keys/SSHPasswordStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/SSH/Keys/SSHPasswordStorage.swift; sourceTree = SOURCE_ROOT; };
+		BC8D9C2CA7364122B84A50BB /* rootshell/Features/SSH/Keys/KeySecurityOptions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/SSH/Keys/KeySecurityOptions.swift; sourceTree = SOURCE_ROOT; };
+		BC8D9C2CA7364122B84A51BB /* rootshell/Features/SSH/Keys/SSHSavedPassword.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/SSH/Keys/SSHSavedPassword.swift; sourceTree = SOURCE_ROOT; };
 		DD1249A5776E91521A4BEA8A /* rootshell.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = rootshell.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F210A5E10000000000000002 /* rootshell/Features/TSSH/Transport/TSSHResizeController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Features/TSSH/Transport/TSSHResizeController.swift; sourceTree = SOURCE_ROOT; };
 		F210A5E20000000000000002 /* rootshell/Core/Persistence/TerminalAlternateScreenSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rootshell/Core/Persistence/TerminalAlternateScreenSnapshot.swift; sourceTree = SOURCE_ROOT; };
@@ -947,8 +1001,11 @@
 				Features/LiveActivity/SessionActivityAttributes.swift,
 				Features/TSSH/Config/TSSHRelaySettings.swift,
 				Features/VPN/VPNConnectionPoller.swift,
+				Features/VPN/VPNLiveActivityUpdater.swift,
 				Features/VPN/VPNSharedProfileStore.swift,
 				Features/VPN/VPNStartController.swift,
+				Features/VPN/VPNToggleIntent.swift,
+				Features/VPN/VPNWidgetActions.swift,
 				Features/VPN/VPNWidgetState.swift,
 			);
 			target = 47LA00012F360000AABB0001 /* SessionActivityWidgetExtension */;
@@ -977,6 +1034,7 @@
 				Features/PortForwarding/SOCKS5Handler.swift,
 				Features/SSH/HostTrust/SSHHostKeyFormatter.swift,
 				Features/SSH/HostTrust/SSHHostPatternMatcher.swift,
+				Features/SSH/Keys/SSHPasswordKeychain.swift,
 				Features/TSSH/Config/TsshdServerCommand.swift,
 				Features/TSSH/Config/TSSHRelaySettings.swift,
 				Features/VPN/VPNConnectionDebugLogger.swift,
@@ -1009,6 +1067,7 @@
 				Features/SSH/Agent/Local/SSHAgentWireCodec.swift,
 				Features/SSH/HostTrust/SSHHostKeyFormatter.swift,
 				Features/SSH/HostTrust/SSHHostPatternMatcher.swift,
+				Features/SSH/Keys/SSHPasswordKeychain.swift,
 				Features/TSSH/Config/TsshdServerCommand.swift,
 				Features/TSSH/Config/TSSHRelaySettings.swift,
 				Features/VPN/VPNAgentBrokerProtocol.swift,
@@ -1246,6 +1305,8 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				47AC7E57000000000000D2A0 /* Citadel in Frameworks */,
+				47AC7E57000000000000D2A1 /* YubiKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1263,6 +1324,7 @@
 				47CD00001400000000000000 /* ripgrep_ios in Frameworks */,
 				47CD00001500000000000000 /* TrzszSSH in Frameworks */,
 				47CD00001600000000000000 /* libgit2 in Frameworks */,
+				AA0130042F8A000000000004 /* nvim in Frameworks */,
 				47A0B0042F8A000000000004 /* vim in Frameworks */,
 				47CD00001900000000000000 /* Yams in Frameworks */,
 				47S3PKG32FF40000AABB0003 /* SotoS3 in Frameworks */,
@@ -1303,6 +1365,7 @@
 				47FF768D2F33DD6900DFD408 /* TrzszSSH in Frameworks */,
 				47TSKT0012FC00000AABB0001 /* TsshKit in Frameworks */,
 				47LG20012F680000AABB0001 /* libgit2 in Frameworks */,
+				AA0130032F8A000000000003 /* nvim in Frameworks */,
 				47A0B0032F8A000000000003 /* vim in Frameworks */,
 				477408932ED51B9F0035CE92 /* Yams in Frameworks */,
 				47S3PKG42FF40000AABB0004 /* SotoS3 in Frameworks */,
@@ -1495,6 +1558,11 @@
 				47AF04710000000000000004 /* rootshell/Core/Keybinds/KeyTrigger.swift */,
 				47AF04710000000000000006 /* rootshell/Core/Keybinds/HardwareKeyboardText.swift */,
 				47AF04710000000000000002 /* rootshell/Core/Keybinds/ModTapState.swift */,
+				47AC7E57000000000000D1B0 /* rootshell/Features/SSH/Keys/YubiKey/PIVHybridKey.swift */,
+				47AC7E57000000000000D1B1 /* rootshell/Features/SSH/Keys/YubiKey/PIVHybridStorage.swift */,
+				47AC7E57000000000000D1B2 /* rootshell/Features/SSH/Keys/YubiKey/YubiKeyModels.swift */,
+				47AC7E57000000000000D1B3 /* rootshell/Features/SSH/Keys/YubiKey/YubiKeyError.swift */,
+				47AC7E57000000000000D1B4 /* rootshell/Features/SSH/Agent/Local/SSHAgentWireCodec.swift */,
 				47AC7E570000000000000010 /* rootshell/Core/Terminal/TerminalCorrectionContext.swift */,
 				47AC7E57000000000000DA02 /* rootshell/Features/Transfer/Attachments/PasteAttachment.swift */,
 				47AC7E57000000000000DC02 /* rootshell/Features/Dictation/Core/DictationFormatter.swift */,
@@ -1513,6 +1581,7 @@
 				47AC7E5700000000000000B7 /* rootshell/Features/Herdr/HerdrReplyFilter.swift */,
 				47AC7E5700000000000000B8 /* rootshell/Core/Terminal/TerminalGridReports.swift */,
 				47AC7E5700000000000000B9 /* rootshell/Core/Foundation/ByteSearch.swift */,
+				47AC7E5700000000000000FB /* rootshell/Core/Foundation/Dictionary+FirstWins.swift */,
 				4E8C080100000000000000B1 /* rootshell/Features/HerdrCore/HerdrCoreWire.swift */,
 				4E8C080100000000000000B2 /* rootshell/Features/HerdrCore/HerdrCoreProtocol.swift */,
 				4E8C080100000000000000B3 /* rootshell/Features/HerdrCore/HerdrCoreTerminalStore.swift */,
@@ -1532,8 +1601,11 @@
 				5245580000000000000000BC /* rootshell/Features/Rex/Pairing/RexRelayList.swift */,
 				5245580000000000000000BD /* rootshell/Features/Rex/Protocol/RexServerLocation.swift */,
 				5245580000000000000000BE /* rootshell/Features/SSH/Discovery/RexDiscoveryParser.swift */,
+				5245580000000000000000F1 /* rootshell/Features/SSH/Discovery/RexSavedHostDiscovery.swift */,
 				5245580000000000000000BF /* rootshell/Features/Rex/RexInputQueue.swift */,
 				5245580000000000000000D1 /* rootshell/Features/Rex/RexGridPolicy.swift */,
+				47AF08950000000000000B01 /* rootshell/Features/Rex/RexFocusGate.swift */,
+				47AF08950000000000000B02 /* rootshell/Core/Terminal/SplitTree.swift */,
 				5245580000000000000000D2 /* rootshell/Features/Rex/Protocol/RexClientActions.swift */,
 				5245580000000000000000D3 /* rootshell/Features/Rex/Protocol/RexTar.swift */,
 				5245580000000000000000D4 /* rootshell/Features/Rex/RexCopyCommand.swift */,
@@ -1589,12 +1661,21 @@
 				47AF05A00000000000000B03 /* rootshell/Features/ProgramIdentity/ProgramCatalog.swift */,
 				47AF05A00000000000000B04 /* rootshell/Features/ProgramIdentity/ShellProgramReports.swift */,
 				47AF05A00000000000000B05 /* rootshell/Features/ProgramIdentity/ShellProgramReportEncoder.swift */,
+				47AF05A00000000000000B06 /* rootshell/Features/ProgramIdentity/LocalForegroundPoller.swift */,
 				47AF04310000000000000B01 /* rootshell/Features/Tmux/TmuxWindowCloseState.swift */,
 				47AF06500000000000000B01 /* rootshell/Features/Tmux/TmuxLocalFocusGate.swift */,
 				47AF06510000000000000B01 /* rootshell/Features/Tmux/TmuxGatewayJobGuard.swift */,
 				47AF04990000000000000B01 /* rootshell/Core/Keybinds/MenuKeyEquivalentPolicy.swift */,
 				47AF04A10000000000000B01 /* rootshell/Features/Mosh/Protocol/Transport/MoshTimestampEcho.swift */,
 				47AF08540000000000000B01 /* rootshell/Features/Mosh/Config/MoshPortRange.swift */,
+				47AF0C8B0000000000000B01 /* rootshell/Features/Mosh/Errors/MoshError.swift */,
+				47AF0C8B0000000000000B02 /* rootshell/Features/Mosh/Protocol/MoshProtocolConstants.swift */,
+				47AF0C8B0000000000000B03 /* rootshell/Features/Mosh/Protocol/Crypto/MoshBase64Key.swift */,
+				47AF0C8B0000000000000B04 /* rootshell/Features/Mosh/Protocol/Crypto/MoshCrypto.swift */,
+				47AF0C8B0000000000000B05 /* rootshell/Features/Mosh/Protocol/Crypto/MoshNonce.swift */,
+				47AF0C8B0000000000000B06 /* rootshell/Features/Mosh/Protocol/Crypto/MoshOCB.c */,
+				47AF0C8B0000000000000B07 /* rootshell/Features/Mosh/Protocol/Crypto/MoshOCBCryptor.swift */,
+				47AF0C8B0000000000000B08 /* rootshell/Features/Mosh/Client/Network/MoshProtocolCompression.swift */,
 				47AF05740000000000000B01 /* rootshell/Core/Terminal/TerminalURLRequestParser.swift */,
 				47AF05740000000000000B02 /* rootshell/Core/Terminal/TerminalClipboardURLRequest.swift */,
 				47AF05880000000000000B01 /* rootshell/Features/Askpass/RemoteAskpassProtocol.swift */,
@@ -1605,6 +1686,12 @@
 				4B5A0C1E000000000000B04 /* rootshell/Features/Browser/BrowserAddressInput.swift */,
 				ACD412BF10A100221100BB01 /* rootshell/Features/Browser/Network/BrowserClientIdentity.swift */,
 				ACD412BF10A100221100BB02 /* rootshell/Features/HTTPCapture/CA/CaptureCertificateBuilder.swift */,
+				BC8D9C2CA7364122B84A40BB /* rootshell/Features/SSH/Config/SSHConfig+AuthMethod.swift */,
+				BC8D9C2CA7364122B84A50BB /* rootshell/Features/SSH/Keys/KeySecurityOptions.swift */,
+				BC8D9C2CA7364122B84A51BB /* rootshell/Features/SSH/Keys/SSHSavedPassword.swift */,
+				BC8D9C2CA7364122B84A41BB /* rootshell/Features/SSH/Keys/SSHPasswordDraft.swift */,
+				BC8D9C2CA7364122B84A43BB /* rootshell/Features/SSH/Keys/SSHPasswordStorage.swift */,
+				BC8D9C2CA7364122B84A42BB /* rootshell/Features/SSH/Keys/SSHPasswordKeychain.swift */,
 				BC8D9C2CA7364122B84A32BB /* rootshell/Features/SSH/Views/ConnectionPlacementPicker.swift */,
 				6D9C9E0DD34BCFA9DA3B41BB /* rootshell/Features/ExternalDisplay/ExternalPreviewLayout.swift */,
 				FBD991A9CCD341A982AE45BB /* rootshell/UI/Tabs/TabHoverInput.swift */,
@@ -1637,6 +1724,7 @@
 				47AF0F1D0000000000000A05 /* rootshell/Features/OpenInFolder/DirectoryListingCache.swift */,
 				47AF0F1D0000000000000A06 /* rootshell/Features/OpenInFolder/PathCompletion.swift */,
 				47AF07890000000000000A01 /* rootshell/Core/Shell/CursorTracker.swift */,
+				47AF07900000000000000A01 /* rootshell/Core/Terminal/HistoryManager.swift */,
 				47AF0F1D0000000000000A07 /* rootshell/Features/OpenInFolder/OpenInFolderPlacement.swift */,
 				47AF0F1D0000000000000A08 /* rootshell/Features/OpenInFolder/OpenInFolderRecents.swift */,
 				47AF1A7E0000000000000A01 /* rootshell/Core/Networking/Geo/IPAddressExtractor.swift */,
@@ -1803,6 +1891,10 @@
 				47AC7E570000000000000020 /* rootshellTests */,
 			);
 			name = rootshellTests;
+			packageProductDependencies = (
+				4739D0592ED3A4F4000EE57A /* Citadel */,
+				4747A10A2F2ADF800080DE63 /* YubiKit */,
+			);
 			productName = rootshellTests;
 			productReference = 47AC7E570000000000000012 /* rootshellTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
@@ -1843,6 +1935,7 @@
 				47564E4300000000000000B2 /* RFBTransport */,
 				47RGP0012F680000AABB0001 /* ripgrep_ios */,
 				47BTP0012F680000AABB0001 /* bat_ios */,
+				AA0130022F8A000000000002 /* nvim */,
 				47A0B0022F8A000000000002 /* vim */,
 				47IOS0012FA00000AABB0001 /* ios_system */,
 				47JOE0012FA00000AABB0001 /* joe */,
@@ -1919,6 +2012,7 @@
 				47564E4300000000000000B2 /* RFBTransport */,
 				47RGP0012F680000AABB0001 /* ripgrep_ios */,
 				47BTP0012F680000AABB0001 /* bat_ios */,
+				AA0130022F8A000000000002 /* nvim */,
 				47A0B0022F8A000000000002 /* vim */,
 				47IOS0012FA00000AABB0001 /* ios_system */,
 				47JOE0012FA00000AABB0001 /* joe */,
@@ -2171,6 +2265,7 @@
 				47564E4300000000000000A1 /* XCRemoteSwiftPackageReference "rootshell-vnc" */,
 				47RGP0002F680000AABB0000 /* XCRemoteSwiftPackageReference "ripgrep-rootshell" */,
 				47BTP0002F680000AABB0000 /* XCRemoteSwiftPackageReference "bat-rootshell" */,
+				AA0130012F8A000000000001 /* XCRemoteSwiftPackageReference "neovim-rootshell" */,
 				47A0B0012F8A000000000001 /* XCRemoteSwiftPackageReference "vim-rootshell" */,
 				47IOS0002FA00000AABB0000 /* XCRemoteSwiftPackageReference "ios_system-rootshell" */,
 				47JOE0002FA00000AABB0000 /* XCRemoteSwiftPackageReference "joe-rootshell" */,
@@ -2634,6 +2729,11 @@
 				47AF04710000000000000003 /* rootshell/Core/Keybinds/KeyTrigger.swift in Sources */,
 				47AF04710000000000000005 /* rootshell/Core/Keybinds/HardwareKeyboardText.swift in Sources */,
 				47AF04710000000000000001 /* rootshell/Core/Keybinds/ModTapState.swift in Sources */,
+				47AC7E57000000000000D1A0 /* rootshell/Features/SSH/Keys/YubiKey/PIVHybridKey.swift in Sources */,
+				47AC7E57000000000000D1A1 /* rootshell/Features/SSH/Keys/YubiKey/PIVHybridStorage.swift in Sources */,
+				47AC7E57000000000000D1A2 /* rootshell/Features/SSH/Keys/YubiKey/YubiKeyModels.swift in Sources */,
+				47AC7E57000000000000D1A3 /* rootshell/Features/SSH/Keys/YubiKey/YubiKeyError.swift in Sources */,
+				47AC7E57000000000000D1A4 /* rootshell/Features/SSH/Agent/Local/SSHAgentWireCodec.swift in Sources */,
 				47AC7E570000000000000001 /* rootshell/Core/Terminal/TerminalCorrectionContext.swift in Sources */,
 				47AC7E57000000000000DA01 /* rootshell/Features/Transfer/Attachments/PasteAttachment.swift in Sources */,
 				47AC7E57000000000000DC01 /* rootshell/Features/Dictation/Core/DictationFormatter.swift in Sources */,
@@ -2652,6 +2752,7 @@
 				47AC7E5700000000000000A7 /* rootshell/Features/Herdr/HerdrReplyFilter.swift in Sources */,
 				47AC7E5700000000000000A8 /* rootshell/Core/Terminal/TerminalGridReports.swift in Sources */,
 				47AC7E5700000000000000A9 /* rootshell/Core/Foundation/ByteSearch.swift in Sources */,
+				47AC7E5700000000000000FA /* rootshell/Core/Foundation/Dictionary+FirstWins.swift in Sources */,
 				4E8C080100000000000000A1 /* rootshell/Features/HerdrCore/HerdrCoreWire.swift in Sources */,
 				4E8C080100000000000000A2 /* rootshell/Features/HerdrCore/HerdrCoreProtocol.swift in Sources */,
 				4E8C080100000000000000A3 /* rootshell/Features/HerdrCore/HerdrCoreTerminalStore.swift in Sources */,
@@ -2671,8 +2772,11 @@
 				5245580000000000000000AC /* rootshell/Features/Rex/Pairing/RexRelayList.swift in Sources */,
 				5245580000000000000000AD /* rootshell/Features/Rex/Protocol/RexServerLocation.swift in Sources */,
 				5245580000000000000000AE /* rootshell/Features/SSH/Discovery/RexDiscoveryParser.swift in Sources */,
+				5245580000000000000000E1 /* rootshell/Features/SSH/Discovery/RexSavedHostDiscovery.swift in Sources */,
 				5245580000000000000000AF /* rootshell/Features/Rex/RexInputQueue.swift in Sources */,
 				5245580000000000000000C1 /* rootshell/Features/Rex/RexGridPolicy.swift in Sources */,
+				47AF08950000000000000A01 /* rootshell/Features/Rex/RexFocusGate.swift in Sources */,
+				47AF08950000000000000A02 /* rootshell/Core/Terminal/SplitTree.swift in Sources */,
 				5245580000000000000000C2 /* rootshell/Features/Rex/Protocol/RexClientActions.swift in Sources */,
 				5245580000000000000000C3 /* rootshell/Features/Rex/Protocol/RexTar.swift in Sources */,
 				5245580000000000000000C4 /* rootshell/Features/Rex/RexCopyCommand.swift in Sources */,
@@ -2728,12 +2832,21 @@
 				47AF05A00000000000000A03 /* rootshell/Features/ProgramIdentity/ProgramCatalog.swift in Sources */,
 				47AF05A00000000000000A04 /* rootshell/Features/ProgramIdentity/ShellProgramReports.swift in Sources */,
 				47AF05A00000000000000A05 /* rootshell/Features/ProgramIdentity/ShellProgramReportEncoder.swift in Sources */,
+				47AF05A00000000000000A06 /* rootshell/Features/ProgramIdentity/LocalForegroundPoller.swift in Sources */,
 				47AF04310000000000000A01 /* rootshell/Features/Tmux/TmuxWindowCloseState.swift in Sources */,
 				47AF06500000000000000A01 /* rootshell/Features/Tmux/TmuxLocalFocusGate.swift in Sources */,
 				47AF06510000000000000A01 /* rootshell/Features/Tmux/TmuxGatewayJobGuard.swift in Sources */,
 				47AF04990000000000000A01 /* rootshell/Core/Keybinds/MenuKeyEquivalentPolicy.swift in Sources */,
 				47AF04A10000000000000A01 /* rootshell/Features/Mosh/Protocol/Transport/MoshTimestampEcho.swift in Sources */,
 				47AF08540000000000000A01 /* rootshell/Features/Mosh/Config/MoshPortRange.swift in Sources */,
+				47AF0C8B0000000000000A01 /* rootshell/Features/Mosh/Errors/MoshError.swift in Sources */,
+				47AF0C8B0000000000000A02 /* rootshell/Features/Mosh/Protocol/MoshProtocolConstants.swift in Sources */,
+				47AF0C8B0000000000000A03 /* rootshell/Features/Mosh/Protocol/Crypto/MoshBase64Key.swift in Sources */,
+				47AF0C8B0000000000000A04 /* rootshell/Features/Mosh/Protocol/Crypto/MoshCrypto.swift in Sources */,
+				47AF0C8B0000000000000A05 /* rootshell/Features/Mosh/Protocol/Crypto/MoshNonce.swift in Sources */,
+				47AF0C8B0000000000000A06 /* rootshell/Features/Mosh/Protocol/Crypto/MoshOCB.c in Sources */,
+				47AF0C8B0000000000000A07 /* rootshell/Features/Mosh/Protocol/Crypto/MoshOCBCryptor.swift in Sources */,
+				47AF0C8B0000000000000A08 /* rootshell/Features/Mosh/Client/Network/MoshProtocolCompression.swift in Sources */,
 				47AF05740000000000000A01 /* rootshell/Core/Terminal/TerminalURLRequestParser.swift in Sources */,
 				47AF05740000000000000A02 /* rootshell/Core/Terminal/TerminalClipboardURLRequest.swift in Sources */,
 				47AF05880000000000000A01 /* rootshell/Features/Askpass/RemoteAskpassProtocol.swift in Sources */,
@@ -2744,6 +2857,12 @@
 				4B5A0C1E000000000000A04 /* rootshell/Features/Browser/BrowserAddressInput.swift in Sources */,
 				ACD412BF10A100221100AA01 /* rootshell/Features/Browser/Network/BrowserClientIdentity.swift in Sources */,
 				ACD412BF10A100221100AA02 /* rootshell/Features/HTTPCapture/CA/CaptureCertificateBuilder.swift in Sources */,
+				BC8D9C2CA7364122B84A40AA /* rootshell/Features/SSH/Config/SSHConfig+AuthMethod.swift in Sources */,
+				BC8D9C2CA7364122B84A50AA /* rootshell/Features/SSH/Keys/KeySecurityOptions.swift in Sources */,
+				BC8D9C2CA7364122B84A51AA /* rootshell/Features/SSH/Keys/SSHSavedPassword.swift in Sources */,
+				BC8D9C2CA7364122B84A41AA /* rootshell/Features/SSH/Keys/SSHPasswordDraft.swift in Sources */,
+				BC8D9C2CA7364122B84A43AA /* rootshell/Features/SSH/Keys/SSHPasswordStorage.swift in Sources */,
+				BC8D9C2CA7364122B84A42AA /* rootshell/Features/SSH/Keys/SSHPasswordKeychain.swift in Sources */,
 				BC8D9C2CA7364122B84A32AA /* rootshell/Features/SSH/Views/ConnectionPlacementPicker.swift in Sources */,
 				6D9C9E0DD34BCFA9DA3B41AA /* rootshell/Features/ExternalDisplay/ExternalPreviewLayout.swift in Sources */,
 				FBD991A9CCD341A982AE45AA /* rootshell/UI/Tabs/TabHoverInput.swift in Sources */,
@@ -2770,6 +2889,7 @@
 				47AF0F1D0000000000000B05 /* rootshell/Features/OpenInFolder/DirectoryListingCache.swift in Sources */,
 				47AF0F1D0000000000000B06 /* rootshell/Features/OpenInFolder/PathCompletion.swift in Sources */,
 				47AF07890000000000000B01 /* rootshell/Core/Shell/CursorTracker.swift in Sources */,
+				47AF07900000000000000B01 /* rootshell/Core/Terminal/HistoryManager.swift in Sources */,
 				47AF0F1D0000000000000B07 /* rootshell/Features/OpenInFolder/OpenInFolderPlacement.swift in Sources */,
 				47AF0F1D0000000000000B08 /* rootshell/Features/OpenInFolder/OpenInFolderRecents.swift in Sources */,
 				47AF1A7E0000000000000B01 /* rootshell/Core/Networking/Geo/IPAddressExtractor.swift in Sources */,
@@ -2957,7 +3077,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				ENABLE_PREVIEWS = YES;
 				FRAMEWORK_SEARCH_PATHS = "$(PROJECT_DIR)/Frameworks";
 				GENERATE_INFOPLIST_FILE = YES;
@@ -2985,7 +3105,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.cn";
 				PRODUCT_NAME = rootshell;
 				REGISTER_APP_GROUPS = YES;
@@ -3017,7 +3137,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -3047,7 +3167,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				OTHER_SWIFT_FLAGS = "";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell";
 				PRODUCT_NAME = rootshell;
@@ -3079,7 +3199,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -3109,7 +3229,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell";
 				PRODUCT_NAME = rootshell;
 				RUNTIME_EXCEPTION_ALLOW_UNSIGNED_EXECUTABLE_MEMORY = NO;
@@ -4204,7 +4324,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -4234,7 +4354,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				RUNTIME_EXCEPTION_ALLOW_UNSIGNED_EXECUTABLE_MEMORY = NO;
@@ -4321,7 +4441,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -4351,7 +4471,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				RUNTIME_EXCEPTION_ALLOW_UNSIGNED_EXECUTABLE_MEMORY = NO;
@@ -4446,7 +4566,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
@@ -4479,7 +4599,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -4576,7 +4696,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
@@ -4609,7 +4729,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -4931,7 +5051,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				ENABLE_PREVIEWS = YES;
 				FRAMEWORK_SEARCH_PATHS = "$(PROJECT_DIR)/Frameworks";
 				GENERATE_INFOPLIST_FILE = YES;
@@ -4959,7 +5079,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.cn";
 				PRODUCT_NAME = "rootshell-unused-china";
 				REGISTER_APP_GROUPS = YES;
@@ -4990,7 +5110,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				ENABLE_PREVIEWS = YES;
 				FRAMEWORK_SEARCH_PATHS = "$(PROJECT_DIR)/Frameworks";
 				GENERATE_INFOPLIST_FILE = YES;
@@ -5018,7 +5138,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.cn";
 				PRODUCT_NAME = "rootshell-unused-china";
 				RUNTIME_EXCEPTION_ALLOW_UNSIGNED_EXECUTABLE_MEMORY = NO;
@@ -5043,11 +5163,11 @@
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CONFIGURATION_BUILD_DIR = "$(BUILD_DIR)/$(CONFIGURATION)-maccatalyst";
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = CoreWLANPlugin/Info.plist;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.cn.CoreWLANPlugin";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -5067,11 +5187,11 @@
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CONFIGURATION_BUILD_DIR = "$(BUILD_DIR)/$(CONFIGURATION)-maccatalyst";
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = CoreWLANPlugin/Info.plist;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.cn.CoreWLANPlugin";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -5091,7 +5211,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = SessionActivityWidget/SessionActivityWidget.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				EXCLUDED_SOURCE_FILE_NAMES = "VPN*.swift";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = SessionActivityWidget/Info.plist;
@@ -5102,7 +5222,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.cn.SessionActivityWidget";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -5123,7 +5243,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = SessionActivityWidget/SessionActivityWidget.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				EXCLUDED_SOURCE_FILE_NAMES = "VPN*.swift";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = SessionActivityWidget/Info.plist;
@@ -5134,7 +5254,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.cn.SessionActivityWidget";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -5155,7 +5275,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = VPNTunnelExtension/VPNTunnelExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				FRAMEWORK_SEARCH_PATHS = "$(PROJECT_DIR)/Frameworks";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = VPNTunnelExtension/Info.plist;
@@ -5166,7 +5286,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.cn.vpntunnel";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -5187,7 +5307,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = VPNTunnelExtension/VPNTunnelExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				FRAMEWORK_SEARCH_PATHS = "$(PROJECT_DIR)/Frameworks";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = VPNTunnelExtension/Info.plist;
@@ -5198,7 +5318,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.cn.vpntunnel";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -5222,7 +5342,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
@@ -5255,7 +5375,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				OTHER_SWIFT_FLAGS = "";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell";
 				PRODUCT_NAME = rootshell;
@@ -5288,7 +5408,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
@@ -5321,7 +5441,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell";
 				PRODUCT_NAME = rootshell;
 				REGISTER_APP_GROUPS = YES;
@@ -5353,7 +5473,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
@@ -5386,7 +5506,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell";
 				PRODUCT_NAME = rootshell;
 				REGISTER_APP_GROUPS = YES;
@@ -5418,7 +5538,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				ENABLE_PREVIEWS = YES;
 				FRAMEWORK_SEARCH_PATHS = "$(PROJECT_DIR)/Frameworks";
 				GENERATE_INFOPLIST_FILE = YES;
@@ -5445,7 +5565,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.cn";
 				PRODUCT_NAME = rootshell;
 				REGISTER_APP_GROUPS = YES;
@@ -5475,7 +5595,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -5505,7 +5625,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				OTHER_SWIFT_FLAGS = "";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell";
 				PRODUCT_NAME = rootshell;
@@ -5536,7 +5656,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -5566,7 +5686,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell";
 				PRODUCT_NAME = rootshell;
 				RUNTIME_EXCEPTION_ALLOW_UNSIGNED_EXECUTABLE_MEMORY = NO;
@@ -5596,7 +5716,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -5626,7 +5746,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell";
 				PRODUCT_NAME = rootshell;
 				RUNTIME_EXCEPTION_ALLOW_UNSIGNED_EXECUTABLE_MEMORY = NO;
@@ -5656,7 +5776,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				ENABLE_PREVIEWS = YES;
 				FRAMEWORK_SEARCH_PATHS = "$(PROJECT_DIR)/Frameworks";
 				GENERATE_INFOPLIST_FILE = YES;
@@ -5683,7 +5803,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.cn";
 				PRODUCT_NAME = rootshell;
 				RUNTIME_EXCEPTION_ALLOW_UNSIGNED_EXECUTABLE_MEMORY = NO;
@@ -5708,11 +5828,11 @@
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CONFIGURATION_BUILD_DIR = "$(BUILD_DIR)/$(CONFIGURATION)-maccatalyst";
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = CoreWLANPlugin/Info.plist;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.CoreWLANPlugin";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -5732,11 +5852,11 @@
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CONFIGURATION_BUILD_DIR = "$(BUILD_DIR)/$(CONFIGURATION)-maccatalyst";
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = CoreWLANPlugin/Info.plist;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.CoreWLANPlugin";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -5756,11 +5876,11 @@
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CONFIGURATION_BUILD_DIR = "$(BUILD_DIR)/$(CONFIGURATION)-maccatalyst";
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = CoreWLANPlugin/Info.plist;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.CoreWLANPlugin";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -5780,11 +5900,11 @@
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CONFIGURATION_BUILD_DIR = "$(BUILD_DIR)/$(CONFIGURATION)-maccatalyst";
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = CoreWLANPlugin/Info.plist;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.CoreWLANPlugin";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -5804,11 +5924,11 @@
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CONFIGURATION_BUILD_DIR = "$(BUILD_DIR)/$(CONFIGURATION)-maccatalyst";
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = CoreWLANPlugin/Info.plist;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.CoreWLANPlugin";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -5828,11 +5948,11 @@
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CONFIGURATION_BUILD_DIR = "$(BUILD_DIR)/$(CONFIGURATION)-maccatalyst";
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = CoreWLANPlugin/Info.plist;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.CoreWLANPlugin";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -5981,7 +6101,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
@@ -6014,7 +6134,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				OTHER_SWIFT_FLAGS = "";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell";
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -6049,7 +6169,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -6079,7 +6199,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				OTHER_SWIFT_FLAGS = "";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell";
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -6107,7 +6227,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = SessionActivityWidget/SessionActivityWidget.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = SessionActivityWidget/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Session Activity";
@@ -6117,7 +6237,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.SessionActivityWidget";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -6137,7 +6257,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = SessionActivityWidget/SessionActivityWidget.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = SessionActivityWidget/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Session Activity";
@@ -6147,7 +6267,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.SessionActivityWidget";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -6167,7 +6287,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = SessionActivityWidget/SessionActivityWidget.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = SessionActivityWidget/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Session Activity";
@@ -6177,7 +6297,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.SessionActivityWidget";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -6197,7 +6317,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = SessionActivityWidget/SessionActivityWidget.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = SessionActivityWidget/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Session Activity";
@@ -6207,7 +6327,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.SessionActivityWidget";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -6227,7 +6347,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = SessionActivityWidget/SessionActivityWidget.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = SessionActivityWidget/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Session Activity";
@@ -6237,7 +6357,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.SessionActivityWidget";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -6257,7 +6377,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = SessionActivityWidget/SessionActivityWidget.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = SessionActivityWidget/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Session Activity";
@@ -6267,7 +6387,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.SessionActivityWidget";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -6288,7 +6408,7 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "PushNotificationService/PushNotificationService-MacCatalyst.entitlements";
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = PushNotificationService/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "rootshell Push";
@@ -6298,7 +6418,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.PushNotificationService";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -6322,7 +6442,7 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "PushNotificationService/PushNotificationService-MacCatalyst.entitlements";
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = PushNotificationService/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "rootshell Push";
@@ -6332,7 +6452,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.PushNotificationService";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -6356,7 +6476,7 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "PushNotificationService/PushNotificationService-MacCatalyst.entitlements";
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = PushNotificationService/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "rootshell Push";
@@ -6366,7 +6486,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.PushNotificationService";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -6390,7 +6510,7 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "PushNotificationService/PushNotificationService-MacCatalyst.entitlements";
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = PushNotificationService/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "rootshell Push";
@@ -6400,7 +6520,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.PushNotificationService";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -6424,7 +6544,7 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "PushNotificationService/PushNotificationService-MacCatalyst.entitlements";
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = PushNotificationService/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "rootshell Push";
@@ -6434,7 +6554,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.PushNotificationService";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -6458,7 +6578,7 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "PushNotificationService/PushNotificationService-MacCatalyst.entitlements";
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = PushNotificationService/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "rootshell Push";
@@ -6468,7 +6588,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.PushNotificationService";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -6491,7 +6611,7 @@
 				CODE_SIGN_ENTITLEMENTS = "PushNotificationService/PushNotificationService-China.entitlements";
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "PushNotificationService/PushNotificationService-China-MacCatalyst.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = PushNotificationService/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "rootshell Push";
@@ -6501,7 +6621,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.cn.PushNotificationService";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				ROOTSHELL_PUSH_SERVER = "https://push.rootshell.com";
@@ -6524,7 +6644,7 @@
 				CODE_SIGN_ENTITLEMENTS = "PushNotificationService/PushNotificationService-China.entitlements";
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "PushNotificationService/PushNotificationService-China-MacCatalyst.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = PushNotificationService/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "rootshell Push";
@@ -6534,7 +6654,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.cn.PushNotificationService";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				ROOTSHELL_PUSH_SERVER = "https://push.rootshell.com";
@@ -6557,7 +6677,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = VPNTunnelExtension/VPNTunnelExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				FRAMEWORK_SEARCH_PATHS = "$(PROJECT_DIR)/Frameworks";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = VPNTunnelExtension/Info.plist;
@@ -6568,7 +6688,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.vpntunnel";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -6590,7 +6710,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = VPNTunnelExtension/VPNTunnelExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				FRAMEWORK_SEARCH_PATHS = "$(PROJECT_DIR)/Frameworks";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = VPNTunnelExtension/Info.plist;
@@ -6601,7 +6721,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.vpntunnel";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -6623,7 +6743,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = VPNTunnelExtension/VPNTunnelExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				FRAMEWORK_SEARCH_PATHS = "$(PROJECT_DIR)/Frameworks";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = VPNTunnelExtension/Info.plist;
@@ -6634,7 +6754,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.vpntunnel";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -6656,7 +6776,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = VPNTunnelExtension/VPNTunnelExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				FRAMEWORK_SEARCH_PATHS = "$(PROJECT_DIR)/Frameworks";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = VPNTunnelExtension/Info.plist;
@@ -6667,7 +6787,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.vpntunnel";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -6689,7 +6809,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = VPNTunnelExtension/VPNTunnelExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				FRAMEWORK_SEARCH_PATHS = "$(PROJECT_DIR)/Frameworks";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = VPNTunnelExtension/Info.plist;
@@ -6700,7 +6820,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.vpntunnel";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -6722,7 +6842,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = VPNTunnelExtension/VPNTunnelExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				FRAMEWORK_SEARCH_PATHS = "$(PROJECT_DIR)/Frameworks";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = VPNTunnelExtension/Info.plist;
@@ -6733,7 +6853,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.vpntunnel";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -6759,7 +6879,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
@@ -6792,7 +6912,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell";
 				PRODUCT_NAME = rootshell;
 				REGISTER_APP_GROUPS = YES;
@@ -6825,7 +6945,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
@@ -6858,7 +6978,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				OTHER_SWIFT_FLAGS = "";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell";
 				PRODUCT_NAME = rootshell;
@@ -6892,7 +7012,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
@@ -6925,7 +7045,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell";
 				PRODUCT_NAME = rootshell;
 				REGISTER_APP_GROUPS = YES;
@@ -6957,7 +7077,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -6987,7 +7107,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell";
 				PRODUCT_NAME = rootshell;
 				RUNTIME_EXCEPTION_ALLOW_UNSIGNED_EXECUTABLE_MEMORY = NO;
@@ -7017,7 +7137,7 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 198;
+				CURRENT_PROJECT_VERSION = 202;
 				ENABLE_PREVIEWS = YES;
 				FRAMEWORK_SEARCH_PATHS = "$(PROJECT_DIR)/Frameworks";
 				GENERATE_INFOPLIST_FILE = YES;
@@ -7045,7 +7165,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.20;
+				MARKETING_VERSION = 1.0.22;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ROOTSHELL_ORG_IDENTIFIER).rootshell.cn";
 				PRODUCT_NAME = rootshell;
 				RUNTIME_EXCEPTION_ALLOW_UNSIGNED_EXECUTABLE_MEMORY = NO;
@@ -7319,7 +7439,7 @@
 			repositoryURL = "https://github.com/kitknox/Citadel-rootshell.git";
 			requirement = {
 				kind = exactVersion;
-				version = 0.12.17;
+				version = 0.12.19;
 			};
 		};
 		4747A1092F2ADF800080DE63 /* XCRemoteSwiftPackageReference "yubikit-swift-rootshell" */ = {
@@ -7335,7 +7455,7 @@
 			repositoryURL = "https://github.com/kitknox/rootshell-vnc.git";
 			requirement = {
 				kind = exactVersion;
-				version = 0.1.61;
+				version = 0.1.63;
 			};
 		};
 		477408912ED51B9F0035CE92 /* XCRemoteSwiftPackageReference "Yams-rootshell" */ = {
@@ -7415,7 +7535,7 @@
 			repositoryURL = "https://github.com/kitknox/helix-rootshell.git";
 			requirement = {
 				kind = exactVersion;
-				version = 0.1.9;
+				version = 0.1.10;
 			};
 		};
 		47IOS0002FA00000AABB0000 /* XCRemoteSwiftPackageReference "ios_system-rootshell" */ = {
@@ -7423,7 +7543,7 @@
 			repositoryURL = "https://github.com/kitknox/ios_system-rootshell.git";
 			requirement = {
 				kind = exactVersion;
-				version = 0.1.7;
+				version = 0.1.9;
 			};
 		};
 		47JOE0002FA00000AABB0000 /* XCRemoteSwiftPackageReference "joe-rootshell" */ = {
@@ -7439,7 +7559,7 @@
 			repositoryURL = "https://github.com/kitknox/jq-rootshell.git";
 			requirement = {
 				kind = exactVersion;
-				version = 0.1.1;
+				version = 0.1.2;
 			};
 		};
 		47LAR0002FF20000AABB0000 /* XCRemoteSwiftPackageReference "libarchive_ios-rootshell" */ = {
@@ -7455,7 +7575,7 @@
 			repositoryURL = "https://github.com/kitknox/network_ios-rootshell.git";
 			requirement = {
 				kind = exactVersion;
-				version = 0.4.1;
+				version = 0.4.2;
 			};
 		};
 		47RGP0002F680000AABB0000 /* XCRemoteSwiftPackageReference "ripgrep-rootshell" */ = {
@@ -7487,7 +7607,7 @@
 			repositoryURL = "https://github.com/kitknox/trzsz-ssh-rootshell.git";
 			requirement = {
 				kind = exactVersion;
-				version = 0.2.36;
+				version = 0.2.38;
 			};
 		};
 		47XZPKG02FF00000AABB0000 /* XCRemoteSwiftPackageReference "xz_ios-rootshell" */ = {
@@ -7495,7 +7615,7 @@
 			repositoryURL = "https://github.com/kitknox/xz_ios-rootshell.git";
 			requirement = {
 				kind = exactVersion;
-				version = 0.1.2;
+				version = 0.1.3;
 			};
 		};
 		9CE133DDBCF3D8D79F649B5F /* XCRemoteSwiftPackageReference "ghosttykit-rootshell" */ = {
@@ -7503,7 +7623,15 @@
 			repositoryURL = "https://github.com/kitknox/ghosttykit-rootshell.git";
 			requirement = {
 				kind = exactVersion;
-				version = 0.2.41;
+				version = 0.2.45;
+			};
+		};
+		AA0130012F8A000000000001 /* XCRemoteSwiftPackageReference "neovim-rootshell" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/kitknox/neovim-rootshell.git";
+			requirement = {
+				kind = revision;
+				revision = 845cefacb65e1bcd555a8a88c3321da8f60f1658;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
@@ -7698,6 +7826,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 47XZPKG02FF00000AABB0000 /* XCRemoteSwiftPackageReference "xz_ios-rootshell" */;
 			productName = xz_ios;
+		};
+		AA0130022F8A000000000002 /* nvim */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA0130012F8A000000000001 /* XCRemoteSwiftPackageReference "neovim-rootshell" */;
+			productName = nvim;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

@@ -5,7 +5,7 @@ import Foundation
 extension LocalShellProcess {
     @MainActor
     static func sshCommand(_ argv: [String], io: ShellCommandIO, run: SSH) async -> Int32 {
-        let usage = "usage: ssh [-nTq] [-p port] [-i identity] [-J jump] [user@]host 'remote command'\n"
+        let usage = "usage: ssh [-V] [-Q query] [-G] [-246anTqv] [-l user] [-o option] [-p port] [-i identity] [-J jump] [user@]host 'remote command'\n"
         func usageError() async -> Int32 {
             await io.deliver(Data(usage.utf8), to: io.stderr)
             return 255
@@ -15,10 +15,12 @@ extension LocalShellProcess {
             return 255
         }
 
-        let invocation = SSHCommandParser.parseExec(argv: ["ssh"] + argv.dropFirst())
-        switch invocation.result {
+        switch SSHCommandParser.parse(argv: ["ssh"] + argv.dropFirst(), headless: true) {
+        case .output(let text, let stderr):
+            await io.deliver(Data(text.utf8), to: stderr ? io.stderr : io.stdout)
+            return 0
         case .help:
-            guard argv.last == "-h" || argv.last == "--help" else { return await usageError() }
+            guard argv.last == "-h" || argv.last == "--help" || argv.last == "-?" else { return await usageError() }
             await io.deliver(Data(usage.utf8), to: io.stdout)
             return 0
         case .error(let message):
@@ -28,9 +30,12 @@ extension LocalShellProcess {
         case .success(let config):
             guard let command = config.remoteCommand else { return await usageError() }
             do {
+                if let diagnostic = config.connectionDiagnostic {
+                    await io.deliver(Data(diagnostic.utf8), to: io.stderr)
+                }
                 let resolved = try await resolve(config)
                 var streams = io
-                if invocation.nullStdin { streams.stdin = nil }
+                if config.shellOptions.nullStdin { streams.stdin = nil }
                 return try await run(resolved, SSHConfig.command(command, applying: config.remoteCommandPolicy), streams)
             } catch is CancellationError {
                 return 130
@@ -45,18 +50,6 @@ extension LocalShellProcess {
     @MainActor
     private static func resolve(_ config: SSHConfig) async throws -> SSHConfig {
         try Task.checkCancellation()
-        var config = config
-        var chain = config.jumpChain
-        for index in chain.indices {
-            let hop = chain[index]
-            if case .password("") = hop.authMethod {
-                guard SSHPasswordManager.shared.hasPassword(host: hop.host, port: hop.port, username: hop.username) else {
-                    throw ShellError.ioError("Configure a saved key or password for the jump host in rootshell.")
-                }
-                chain[index].authMethod = .savedPassword
-            }
-        }
-        config.jumpChain = chain
         let resolved = try await config.resolvedConfig()
         try Task.checkCancellation()
         return resolved
@@ -99,21 +92,19 @@ extension LocalShellProcess {
     @MainActor
     static func scpCommand(_ argv: [String], cwd: String, sessionID: UUID, io: ShellCommandIO) async -> Int32 {
         do {
-            switch SCPCommandParser.parse(argv: ["scp"] + argv.dropFirst()) {
+            switch SCPCommandParser.parse(argv: ["scp"] + argv.dropFirst(), headless: true) {
+            case .version:
+                await io.deliver(Data(SSHCommandParser.version.utf8), to: io.stderr)
+                return 0
             case .help:
-                await io.deliver(Data("usage: scp [-r] [-P port] [-i key] [-J jump] source destination\n".utf8), to: io.stdout)
+                await io.deliver(Data("usage: scp [-246BprqsvV] [-l limit] [-X option] [-o option] [-P port] [-i key] [-J jump] source ... destination\n".utf8), to: io.stdout)
                 return argv.count == 1 ? 1 : 0
             case .error(let message):
                 throw ShellError.ioError(message)
             case .needsPassword:
                 throw ShellError.ioError("Configure a key or saved password in rootshell before retrying.")
             case .success(var command, let config):
-                if let identity = command.identityFile, SSHCommandParser.findKeyByIdentityPath(identity) == nil {
-                    throw ShellError.ioError("No matching rootshell identity for -i")
-                }
-                guard (1...65535).contains(config.port) else { throw ShellError.ioError("Invalid port") }
-                // SCPTransfer normally resolves relative paths against the app's
-                // physical cwd, which can belong to a different pane.
+                // Local paths must be absolute before their roots are checked.
                 func resolveFile(_ file: SCPParsedCommand.FileSpec) throws -> SCPParsedCommand.FileSpec {
                     switch file {
                     case .local(let path):
@@ -131,7 +122,11 @@ extension LocalShellProcess {
                 }
                 command.sources = try command.sources.map(resolveFile)
                 command.destination = try resolveFile(command.destination)
-                let transfer = SCPTransfer(command: command, config: try await resolve(config))
+                if let diagnostic = config.connectionDiagnostic {
+                    await io.deliver(Data(diagnostic.utf8), to: io.stderr)
+                }
+                let transfer = SCPTransfer(
+                    command: command, config: try await resolve(config), localWorkingDirectory: cwd)
                 let downloading = command.direction == .download
                 transfer.validateLocalPath = { try validateSCPPath($0, sessionID: sessionID, download: downloading) }
                 // No prompt callbacks. The existing SSH validator rejects an
@@ -151,8 +146,13 @@ extension LocalShellProcess {
     }
 
     @MainActor
-    static func runSSH(_ config: SSHConfig, command: String, io: ShellCommandIO) async throws -> Int32 {
-        let connection = try await HeadlessSSHExecutor.open(config: config, logLabel: "Local shell")
+    static func runSSH(
+        _ config: SSHConfig, command: String, io: ShellCommandIO,
+        onKeyboardInteractiveChallenge: ((KeyboardInteractiveChallenge) async -> [String]?)? = nil
+    ) async throws -> Int32 {
+        let connection = try await HeadlessSSHExecutor.open(
+            config: config, logLabel: "Local shell", onKeyboardInteractiveChallenge: onKeyboardInteractiveChallenge
+        )
         do {
             let status = try await connection.stream(command: command, io: io)
             await connection.close()

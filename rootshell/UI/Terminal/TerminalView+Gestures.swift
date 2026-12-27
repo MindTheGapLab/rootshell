@@ -71,7 +71,7 @@ extension Ghostty.TerminalView {
         // Skip for pencil taps: reloading input views during a pencil
         // interaction summons the system's minimized-keyboard pill, and the
         // pencil never types.
-        if !lastContextMenuTriggerWasPencil {
+        if !lastContextMenuTriggerWasPencil, enclosingTerminalScrollView?.fullScreenKeyboardHidden != true {
             reloadInputViews()
         }
         if let state = herdrEndpointPane, !isMouseCaptured, lastContextMenuTriggerWasFinger {
@@ -353,8 +353,9 @@ extension Ghostty.TerminalView {
                 cancelSelectionForMultiTouch(at: activeDirectTouches.first?.location(in: self))
                 if selectionHandlesVisible { hideSelectionHandles() }
             }
-        } else if activeDirectTouches.isEmpty {
+        } else if activeDirectTouches.isEmpty, suppressSelectionUntilTouchEnd {
             suppressSelectionUntilTouchEnd = false
+            scheduleSelectionHandleSync()
         }
     }
 
@@ -406,11 +407,7 @@ extension Ghostty.TerminalView {
         guard fullContextMenu else { return }
         presentContextMenuFromAnchor(at: point)
         #else
-        // Remove any existing transient edit menu
-        if let existing = editMenuInteraction {
-            removeInteraction(existing)
-            editMenuInteraction = nil
-        }
+        removeEditMenu()
         // Create and add new interaction
         let interaction = UIEditMenuInteraction(delegate: self)
         addInteraction(interaction)
@@ -419,10 +416,27 @@ extension Ghostty.TerminalView {
         // Track whether to show full or compact menu
         isFullContextMenuPresentation = fullContextMenu
 
-        let sourcePoint = fullContextMenu ? point : preferredSelectionEditMenuPoint(fallback: point)
-        let config = UIEditMenuConfiguration(identifier: nil, sourcePoint: sourcePoint)
+        if !fullContextMenu {
+            selectionMenuTarget = selectionHandleMetrics().map { editMenuTarget(for: $0) } ?? CGRect(origin: point, size: .zero)
+        }
+        let config = UIEditMenuConfiguration(
+            identifier: nil, sourcePoint: selectionMenuTarget.map { CGPoint(x: $0.midX, y: $0.minY) } ?? point)
         interaction.presentEditMenu(with: config)
         #endif
+    }
+
+    func removeEditMenu() {
+        selectionMenuTarget = nil
+        guard let interaction = editMenuInteraction else { return }
+        editMenuInteraction = nil
+        removeInteraction(interaction)
+    }
+
+    /// Close the menu that acts on the selection, which is gone or out of reach.
+    func dismissSelectionMenu() {
+        guard selectionMenuTarget != nil else { return }
+        selectionMenuTarget = nil
+        editMenuInteraction?.dismissMenu()
     }
 
     #if targetEnvironment(macCatalyst)
@@ -562,6 +576,7 @@ extension Ghostty.TerminalView {
                 }
                 sendMouseButton(GHOSTTY_MOUSE_RELEASE, button: GHOSTTY_MOUSE_LEFT)
                 hideSelectionMagnifier()
+                isSelecting = false
                 reloadInputViews()
 
                 // Show edit menu and selection handles if selection was created
@@ -681,9 +696,9 @@ extension Ghostty.TerminalView {
         }
     }
 
-    /// The tab preset bound to `direction` in the area where the touch began.
+    /// The tab or pane preset bound to `direction` in the area where the touch began.
     func appTabSwipePreset(for direction: SwipeDirection, gesture: UIGestureRecognizer) -> SwipeGesturePreset? {
-        appTabPreset(for: SwipeGestureManager.shared.binding(for: direction, area: swipeStartAreas[ObjectIdentifier(gesture)]))
+        interactivePreset(for: SwipeGestureManager.shared.binding(for: direction, area: swipeStartAreas[ObjectIdentifier(gesture)]))
     }
 
     // normalizedAppTabSwipeTranslation lives on SplitPaneView (shared with
@@ -691,7 +706,8 @@ extension Ghostty.TerminalView {
 
     /// Handle two-finger long press to open new connection sheet
     @objc func handleTwoFingerLongPress(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began else { return }
+        // A slow pinch moves little enough to pass for a hold.
+        guard gesture.state == .began, !isPinchingFont else { return }
         triggerHapticFeedback()
         NotificationCenter.default.post(name: .newTab, object: self)
     }
@@ -702,56 +718,45 @@ extension Ghostty.TerminalView {
 
         switch gesture.state {
         case .began:
-            pinchScaleAnchor = 1.0
+            fontPinch.startSize = displayedFontSize
+            fontPinch.anchorScale = gesture.scale
+            fontPinch.pendingSize = nil
+            isPinchingFont = true
+            enclosingTerminalScrollView?.beginFontPinch()
+            dimensionOverlayHideTask?.cancel()
             hideSelectionHandles(animated: false)
             showDimensionOverlay()
             updateDimensionOverlay()
 
         case .changed:
-            let relativeScale = gesture.scale / pinchScaleAnchor
-            let threshold: CGFloat = 0.15
+            guard gesture.scale > 0 else { return }
+            fontPinch.pendingSize = fontPinch.size(atScale: gesture.scale)
+            applyPendingPinchFontSize()
 
-            var delta: Int?
-            if relativeScale > 1.0 + threshold {
-                delta = 1   // Pinch out (fingers apart) — increase font size
-            } else if relativeScale < 1.0 - threshold {
-                delta = -1  // Pinch in (fingers together) — decrease font size
-            }
-
-            if let delta {
-                // tmux control mode: font is per-window, so change the whole
-                // window uniformly (and only this window). Non-tmux keeps the
-                // per-surface path.
-                if !applyTmuxWindowFontSize(delta: delta) {
-                    changeLocalFontSize(delta: delta)
-                }
-                pinchScaleAnchor = gesture.scale
-                triggerHapticFeedback()
-                // Debounce PTY resize — cancel any pending resize before scheduling a new one
-                dimensionOverlayHideTask?.cancel()
-                dimensionOverlayHideTask = Task { @MainActor [weak self] in
-                    try? await Task.sleep(nanoseconds: 100_000_000) // 100ms debounce
-                    guard !Task.isCancelled, let self else { return }
-                    self.updatePTYSize()
-                    self.updateDimensionOverlay()
-                }
-            }
-
-        case .ended, .cancelled:
-            // Ensure final resize fires, then schedule hide
-            dimensionOverlayHideTask?.cancel()
-            dimensionOverlayHideTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 100_000_000) // 100ms for final resize
-                guard !Task.isCancelled, let self else { return }
-                self.updatePTYSize()
-                self.updateDimensionOverlay()
-                try? await Task.sleep(nanoseconds: 1_500_000_000) // then 1.5s to hide
-                guard !Task.isCancelled else { return }
-                self.hideDimensionOverlay()
-            }
+        case .ended, .cancelled, .failed:
+            isPinchingFont = false
+            scheduleSelectionHandleSync(afterGhosttyAppTick: true)
+            enclosingTerminalScrollView?.finishFontPinchIfNeeded()
+            settleDimensionOverlay()
 
         default:
             break
+        }
+    }
+
+    /// One change at a time, always the latest: each size builds a new glyph
+    /// atlas, and gesture events must not queue up behind that.
+    private func applyPendingPinchFontSize() {
+        guard !fontPinch.isApplying, let size = fontPinch.pendingSize else { return }
+        fontPinch.pendingSize = nil
+        guard size != displayedFontSize else { return }
+        fontPinch.isApplying = true
+        setPaneFontSize(size) { [weak self] _ in
+            guard let self else { return }
+            self.fontPinch.isApplying = false
+            self.updateDimensionOverlay()
+            self.applyPendingPinchFontSize()
+            self.enclosingTerminalScrollView?.finishFontPinchIfNeeded()
         }
     }
 
@@ -766,25 +771,8 @@ extension Ghostty.TerminalView {
             return
         }
 
-        let resetAction: () -> Void = { [weak self] in
-            guard let self else { return }
-            // tmux: reset the whole window uniformly; non-tmux resets this surface.
-            if !self.resetTmuxWindowFontSize() {
-                self.resetLocalFontSize()
-            }
-            // Debounce PTY resize after reset
-            self.dimensionOverlayHideTask?.cancel()
-            self.dimensionOverlayHideTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 100_000_000)
-                guard !Task.isCancelled, let self else { return }
-                self.updatePTYSize()
-                self.updateDimensionOverlay()
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                guard !Task.isCancelled else { return }
-                self.hideDimensionOverlay()
-            }
-        }
-        let host = UIHostingController(rootView: DimensionOverlayView(text: "", onReset: resetAction))
+        let host = UIHostingController(rootView: DimensionOverlayView(
+            text: "", onReset: { [weak self] in self?.resetFontSizeFromOverlay() }))
         host.sizingOptions = [.intrinsicContentSize]
         host.view.backgroundColor = .clear
         host.view.translatesAutoresizingMaskIntoConstraints = false
@@ -811,25 +799,29 @@ extension Ghostty.TerminalView {
         guard let size = surfaceSize else { return }
         let cols = size.columns
         let rows = size.rows
-        let resetAction: () -> Void = { [weak self] in
-            guard let self else { return }
-            // tmux: reset the whole window uniformly; non-tmux resets this surface.
-            if !self.resetTmuxWindowFontSize() {
-                self.resetLocalFontSize()
-            }
-            self.dimensionOverlayHideTask?.cancel()
-            self.dimensionOverlayHideTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 100_000_000)
-                guard !Task.isCancelled, let self else { return }
-                self.updatePTYSize()
-                self.updateDimensionOverlay()
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                guard !Task.isCancelled else { return }
-                self.hideDimensionOverlay()
-            }
-        }
-        dimensionOverlayHost?.rootView = DimensionOverlayView(text: "\(cols) \u{00D7} \(rows)", onReset: resetAction)
+        dimensionOverlayHost?.rootView = DimensionOverlayView(
+            text: "\(cols) \u{00D7} \(rows)", onReset: { [weak self] in self?.resetFontSizeFromOverlay() })
         dimensionOverlayHost?.view.invalidateIntrinsicContentSize()
+    }
+
+    private func resetFontSizeFromOverlay() {
+        fontPinch.pendingSize = nil
+        resetPaneFontSize()
+        settleDimensionOverlay()
+    }
+
+    /// Reports the final grid once the last change lands, then hides the overlay.
+    private func settleDimensionOverlay() {
+        dimensionOverlayHideTask?.cancel()
+        dimensionOverlayHideTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.updatePTYSize()
+            self.updateDimensionOverlay()
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { return }
+            self.hideDimensionOverlay()
+        }
     }
 
     /// Animate the overlay out and remove it
@@ -1627,6 +1619,8 @@ extension Ghostty.TerminalView {
         }
         emitAfterDictation { view in
             guard let surface = view.surface else { return }
+            if let pane = view.session as? RexPaneSession,
+               RexController.controller(for: view)?.paste(text, from: pane) == true { return }
             text.withCString { ptr in
                 ghostty_surface_text(surface, ptr, UInt(text.utf8.count))
             }
@@ -1776,6 +1770,9 @@ extension Ghostty.TerminalView {
         guard !dictationDelivering else { return }
         userInputGeneration &+= 1
         if endsOneShotKeyboard {
+            // The keyboard is another window, so UIKit leaves the menu up.
+            selectionMenuTarget = nil
+            editMenuInteraction?.dismissMenu()
             noteOneShotKeyboardInput()
             // Suppress mouse-captured output coalescing for EVERY input path,
             // including Ghostty-encoded keys (arrows, Enter, Tab, Backspace,
@@ -1797,6 +1794,7 @@ extension Ghostty.TerminalView {
         noteOneShotKeyboardInput()
         // The shell drops the line being typed.
         invalidateWritingAssistance(resetDocument: true)
+        clearSelectionForTyping()
         session.interrupt()
     }
     #endif
@@ -1891,15 +1889,19 @@ extension Ghostty.TerminalView {
         // mode pane has no session, so route its input to the surface, whose
         // tmux backend emits `send-keys`.
         noteTypingPredictionInput(data)
+        clearSelectionForTyping(isEscape: data.count == 1 && data.first == 0x1b)
         if let session = session {
             session.sendInput(data)
         } else {
             sendInputToPaneSurface(data)
         }
+    }
 
-        if selectionHandlesVisible || activeHandleDrag != nil {
-            scheduleSelectionHandleSync(afterGhosttyAppTick: true)
-        }
+    /// Ghostty clears the selection for the keys it encodes. Bytes sent around
+    /// its encoder ask for the same.
+    func clearSelectionForTyping(isEscape: Bool = false) {
+        guard let surface else { return }
+        ghostty_surface_clear_selection_for_typing(surface, isEscape)
     }
 
     /// Send already-encoded input bytes to a tmux control-mode pane surface
@@ -2313,15 +2315,19 @@ extension Ghostty.TerminalView {
         }
     }
 
-    @discardableResult
+    private func isCaptureTap(_ touch: UITouch, event: UIEvent?) -> Bool {
+        guard let start = captureTapStartPoint, !captureTapInvalidated,
+              !captureTapSuppressedForMomentum, touch.type == .direct,
+              touch.timestamp - captureTapStartTimestamp <= Self.captureTapMaxDuration,
+              event?.allTouches?.contains(where: { $0.phase != .ended && $0.phase != .cancelled }) != true
+        else { return false }
+        let point = touch.location(in: self)
+        return hypot(point.x - start.x, point.y - start.y) <= Self.captureTapMaxMovement
+    }
+
     private func finishCaptureTapCandidate(_ touch: UITouch, event: UIEvent?) -> Bool {
         defer { cancelCaptureTapCandidate() }
-
-        guard let startPoint = captureTapStartPoint,
-              !captureTapInvalidated,
-              !captureTapSuppressedForMomentum,
-              touch.type == .direct,
-              isTouchScrollMode,
+        guard isCaptureTap(touch, event: event), isTouchScrollMode,
               !mousePressed,
               let surface = surface,
               ghostty_surface_mouse_captured(surface)
@@ -2329,19 +2335,7 @@ extension Ghostty.TerminalView {
             return false
         }
 
-        let allTouches = event?.allTouches ?? Set([touch])
-        let remainingTouches = allTouches.filter { $0.phase != .ended && $0.phase != .cancelled }
-        guard remainingTouches.isEmpty else { return false }
-
         let point = touch.location(in: self)
-        let distance = hypot(point.x - startPoint.x, point.y - startPoint.y)
-        let duration = touch.timestamp - captureTapStartTimestamp
-        guard distance <= Self.captureTapMaxMovement,
-              duration <= Self.captureTapMaxDuration
-        else {
-            return false
-        }
-
         cancelMomentumScrolling()
         handleMouseDown(at: point, isRightClick: false)
         guard mousePressed, Self.pressedMouseButton == GHOSTTY_MOUSE_LEFT else {
@@ -2470,10 +2464,13 @@ extension Ghostty.TerminalView {
                 if isTouchScrollMode {
                     beginCaptureTapCandidate(
                         touch,
-                        suppressForMomentum: cancelledMomentumForTouch
+                        suppressForMomentum: cancelledMomentumForTouch && enclosingTerminalScrollView?.fullScreenKeyboardHidden != true
                     )
                     super.touchesBegan(touches, with: event)
                     return
+                }
+                if enclosingTerminalScrollView?.fullScreenKeyboardHidden == true {
+                    beginCaptureTapCandidate(touch, suppressForMomentum: false)
                 }
                 let point = touch.location(in: self)
                 handleMouseDown(at: point, isRightClick: false)
@@ -2585,7 +2582,13 @@ extension Ghostty.TerminalView {
             // Only send mouse up if we didn't cancel the drag (converted to scroll)
             if !mouseDownCancelled {
                 handleMouseUp(at: point)
+                #if os(iOS) && !targetEnvironment(macCatalyst)
+                if isCaptureTap(touch, event: event) {
+                    enclosingTerminalScrollView?.restoreAppKeyboard()
+                }
+                #endif
             }
+            cancelCaptureTapCandidate()
             hideSelectionMagnifier()
             fingerDragActive = false
             mouseDownCancelled = false
@@ -2593,7 +2596,11 @@ extension Ghostty.TerminalView {
         }
 
         if touch.type == .direct {
-            _ = finishCaptureTapCandidate(touch, event: event)
+            if finishCaptureTapCandidate(touch, event: event) {
+                #if os(iOS) && !targetEnvironment(macCatalyst)
+                enclosingTerminalScrollView?.restoreAppKeyboard()
+                #endif
+            }
         }
 
         // Clear cancelled state when all fingers lift
@@ -2862,6 +2869,10 @@ extension Ghostty.TerminalView: UIEditMenuInteractionDelegate {
             return buildContextMenu(linkURL: probedLink, suggestedEditActions: suggestedActions)
         }
 
+        // The selection can end before UIKit asks for its menu. Nil would bring
+        // up the system's own.
+        guard selectionMenuTarget != nil else { return UIMenu(children: []) }
+
         // Build a simple Copy/Paste menu for text selection, led by the
         // actions for a link at the menu's source point.
         var items = linkMenuItems(for: probeForLink(at: configuration.sourcePoint))
@@ -2875,16 +2886,23 @@ extension Ghostty.TerminalView: UIEditMenuInteractionDelegate {
 
     public func editMenuInteraction(
         _ interaction: UIEditMenuInteraction,
+        targetRectFor configuration: UIEditMenuConfiguration
+    ) -> CGRect {
+        selectionMenuTarget ?? .null
+    }
+
+    public func editMenuInteraction(
+        _ interaction: UIEditMenuInteraction,
         willDismissMenuFor configuration: UIEditMenuConfiguration,
         animator: any UIEditMenuInteractionAnimating
     ) {
-        animator.addCompletion { [weak self] in
-            guard let self else { return }
-            if let interaction = self.editMenuInteraction {
-                self.removeInteraction(interaction)
-                self.editMenuInteraction = nil
-            }
+        animator.addCompletion { [weak self, weak interaction] in
+            // A drag that ends during this fade has already opened the next menu.
+            guard let self, let interaction, self.editMenuInteraction === interaction else { return }
+            self.removeEditMenu()
             self.isFullContextMenuPresentation = false
+            // The two-finger tap that opens the full menu hides the handles.
+            self.scheduleSelectionHandleSync()
         }
     }
 }
@@ -3439,7 +3457,7 @@ final class TerminalNavigationGestures {
 
     func update(scrollMode: Bool) {
         let bindings = SwipeGestureManager.shared.activeTouchBindings
-        let discrete = scrollMode && bindings.contains { !$0.isDisabled && !$0.isAppTabNavigation }
+        let discrete = scrollMode && bindings.contains { !$0.isDisabled && !$0.drivesAppTabSwipe }
         left.isEnabled = discrete
         right.isEnabled = discrete
         tabPan.isEnabled = scrollMode && bindings.contains { $0.drivesAppTabSwipe }
@@ -3495,14 +3513,18 @@ extension Ghostty.TerminalView: UIGestureRecognizerDelegate {
         if isTrackpadTabSwipeGesture(gestureRecognizer) || isTrackpadTabSwipeGesture(otherGestureRecognizer) {
             return false
         }
-
-        // Trackpad cursor: whichever of two-finger scroll and pinch starts first
-        // fails the other, so fingers drifting apart mid-scroll leave the font alone.
-        #if !targetEnvironment(macCatalyst)
-        if trackpadCursor?.isShowing == true,
-           (gestureRecognizer === navigationGestures.pinch && isTwoFingerScrollGesture(otherGestureRecognizer))
-            || (otherGestureRecognizer === navigationGestures.pinch && isTwoFingerScrollGesture(gestureRecognizer)) {
+        if gestureRecognizer is RexWheelGestureRecognizer || otherGestureRecognizer is RexWheelGestureRecognizer {
             return false
+        }
+
+        // The native scroll view, keyboard proxies and mouse-capture pans
+        // can all move the keyboard. Only one gesture may own these touches.
+        #if !targetEnvironment(macCatalyst)
+        if gestureRecognizer === navigationSet(for: gestureRecognizer).pinch
+            || otherGestureRecognizer === navigationSet(for: otherGestureRecognizer).pinch {
+            let pan = gestureRecognizer is UIPinchGestureRecognizer ? otherGestureRecognizer : gestureRecognizer
+            if pan is UIPanGestureRecognizer, pan.view === self || pan.view is KeyboardScrollProxy
+                || enclosingTerminalScrollView?.isNativeScrollPan(pan) == true { return false }
         }
         #endif
 
@@ -3547,6 +3569,7 @@ extension Ghostty.TerminalView: UIGestureRecognizerDelegate {
             if !cursor.allows(gestureRecognizer) { return false }
         }
         #endif
+        if let pan = gestureRecognizer as? UIPanGestureRecognizer, isRexBoundScroll(pan) { return false }
         if let shouldBegin = shouldBeginTrackpadTabSwipeGesture(gestureRecognizer) {
             return shouldBegin
         }
@@ -3608,15 +3631,6 @@ extension Ghostty.TerminalView: UIGestureRecognizerDelegate {
         }
         #endif
 
-        // Handle drag gesture: allow when handles visible and touch is near a handle.
-        // We check at shouldBegin time but use a generous hit area since the finger
-        // may have moved slightly from the initial touch point.
-        if gestureRecognizer === handleDragPanGesture {
-            guard selectionHandlesVisible else { return false }
-            let point = gestureRecognizer.location(in: self)
-            return hitSelectionHandle(at: point) != nil
-        }
-
         // Block all other gestures while actively dragging a handle
         if activeHandleDrag != nil {
             return false
@@ -3635,7 +3649,7 @@ extension Ghostty.TerminalView: UIGestureRecognizerDelegate {
         if gestureRecognizer === navigation.left || gestureRecognizer === navigation.right {
             let direction: SwipeDirection = gestureRecognizer === navigation.left ? .left : .right
             let binding = SwipeGestureManager.shared.binding(for: direction, area: swipeStartAreas[ObjectIdentifier(gestureRecognizer)])
-            return !binding.isDisabled && appTabPreset(for: binding) == nil
+            return !binding.isDisabled && interactivePreset(for: binding) == nil
         }
 
         if gestureRecognizer === navigation.tabPan,
@@ -3654,7 +3668,7 @@ extension Ghostty.TerminalView: UIGestureRecognizerDelegate {
 
             // Preserve the window-level tab-sidebar edge pan. A left-edge
             // rightward drag should open the drawer, not switch app tabs.
-            if direction == .right, panGesture.location(in: self).x <= 32 {
+            if direction == .right, panGesture.location(in: nil).x <= 32 {
                 return false
             }
 
@@ -3756,39 +3770,16 @@ extension Ghostty.TerminalView: UIGestureRecognizerDelegate {
 // MARK: - Viewport Geometry
 
 extension Ghostty.TerminalView {
-    /// Top-origin correction for viewport row → point math: the sub-cell pad
-    /// above row 0, minus the smooth-scroll shift. Shared by selection-handle
-    /// placement and TextRegionTracker's band rects — keep them on the same
-    /// formula or the two drift apart by fractions of a row. Lives outside
-    /// the Catalyst-excluded selection-handle extension because the tracker
-    /// needs it on every platform.
-    func viewportPadY(cellHeight: Double) -> Double? {
-        guard let surface = surface, cellHeight > 0 else { return nil }
-
+    /// Where the viewport's first cell is drawn, in this view: past the padding
+    /// and any top inset, up by the smooth scroll offset. Shared by selection
+    /// handles and TextRegionTracker's band rects, so the two can't drift apart.
+    func gridOrigin() -> CGPoint? {
+        guard let surface, contentScaleFactor > 0 else { return nil }
         var x: Double = 0
         var y: Double = 0
-        var width: Double = 0
-        var height: Double = 0
-        ghostty_surface_ime_point(surface, &x, &y, &width, &height)
-
-        let effectiveCellHeight = height > 0 ? height : cellHeight
-        guard effectiveCellHeight > 0 else { return nil }
-
-        var padY = y.truncatingRemainder(dividingBy: effectiveCellHeight)
-        if padY < 0 {
-            padY += effectiveCellHeight
-        }
-
-        if abs(padY - effectiveCellHeight) < 0.5 {
-            padY = 0
-        }
-
-        // Smooth scrollback shifts rendered rows upward without changing
-        // viewport row indices, so handle positioning needs the same visual
-        // origin shift. smoothScrollOffset is in pixels (it is computed from the
-        // pixel-valued scroll content and handed to the core as smooth_scroll_y_px),
-        // but padY/cellHeight here are in points, so convert before subtracting.
-        return padY - Double(smoothScrollOffset) / Double(contentScaleFactor)
+        ghostty_surface_grid_origin(surface, &x, &y)
+        // The offset is in pixels, the origin in points.
+        return CGPoint(x: x, y: y - Double(smoothScrollOffset) / Double(contentScaleFactor))
     }
 }
 
@@ -3856,30 +3847,28 @@ extension Ghostty.TerminalView {
                 cellW, cellH, padX, padY, pane.inner.width, pane.inner.height,
                 startRow >= 0 && startRow < pane.inner.height, endRow >= 0 && endRow < pane.inner.height)
         }
-        guard let surface = surface, ghostty_surface_has_selection(surface) else { return nil }
+        var geometry = ghostty_selection_geometry_s()
+        guard let surface, ghostty_surface_selection_geometry(surface, &geometry) else { return nil }
+        var startVisible = !geometry.start_above
+        var endVisible = !geometry.end_above
 
         if let pane = enclosingTerminalScrollView, pane.keyboardParked, let size = surfaceSize {
             // Select All and other native selections can extend past the PTY
             // viewport into the exposed rows. Use the drawable's actual height
             // instead of clipping the endpoint to Ghostty's overscan below.
-            var startVisible = true
-            var endVisible = true
             let cells: (start: Int, end: Int)
             if let parked = pane.parkedSelectionCells {
                 cells = parked
+                startVisible = true
+                endVisible = true
             } else {
-                var text = ghostty_text_s()
-                guard ghostty_surface_read_selection(surface, &text) else { return nil }
-                defer { ghostty_surface_free_text(surface, &text) }
-                guard text.offset_len > 0 else { return nil }
-                _ = ghostty_surface_selection_viewport_visibility(surface, &startVisible, &endVisible)
-                let start = Int(text.offset_start)
-                if !endVisible, let end = pane.parkedSelectAllEnd {
+                let start = Int(geometry.start_y) * Int(size.columns) + Int(geometry.start_x)
+                if endVisible {
+                    cells = (start, Int(geometry.end_y) * Int(size.columns) + Int(geometry.end_x))
+                } else {
+                    guard let end = pane.parkedSelectAllEnd else { return nil }
                     cells = (start, end)
                     endVisible = true
-                } else {
-                    // Ghostty reports the distance between inclusive endpoints.
-                    cells = (start, start + Int(text.offset_len))
                 }
             }
             let columns = Int(size.columns)
@@ -3901,78 +3890,39 @@ extension Ghostty.TerminalView {
                     w, h, x, y, columns, rows, startVisible && cells.start >= 0, endVisible && cells.end < count)
         }
 
-        // Which endpoints fall within the viewport. read_selection clamps an
-        // off-screen endpoint to the viewport edge, so the core has to tell us
-        // which one was clamped — that's the handle we must hide for a selection
-        // taller than the viewport.
-        var startVisible = true
-        var endVisible = true
-        _ = ghostty_surface_selection_viewport_visibility(surface, &startVisible, &endVisible)
-
-        var textStruct = ghostty_text_s()
-        guard ghostty_surface_read_selection(surface, &textStruct) else { return nil }
-        defer { ghostty_surface_free_text(surface, &textStruct) }
-        guard textStruct.tl_px_x.isFinite,
-              textStruct.tl_px_y.isFinite,
-              textStruct.tl_px_x >= 0,
-              textStruct.offset_len > 0 else { return nil }
-
         guard let sizeInfo = surfaceSize else { return nil }
-        let columns = Int(sizeInfo.columns)
         let rows = Int(sizeInfo.rows)
-        guard columns > 0, rows > 0 else { return nil }
-
-        // The core clamps an off-screen selection endpoint to as far as the
-        // viewport bottom-right plus two smooth-scroll overscan rows, regardless
-        // of what the Swift side currently believes about smoothScrollActive. Use
-        // that generous bound for validation/clamping so a cross-viewport
-        // selection (one endpoint clamped to the far edge) is never rejected — a
-        // tighter bound returned nil and hid the leading handle whenever the
-        // trailing endpoint sat off the bottom.
-        let maxCells = columns * (rows + 2)
-
         let scale = Double(contentScaleFactor)
         let cellW = Double(sizeInfo.cell_width_px) / scale
         let cellH = Double(sizeInfo.cell_height_px) / scale
-        guard cellW > 0, cellH > 0 else { return nil }
+        guard rows > 0, cellW > 0, cellH > 0,
+              let origin = gridOrigin() else { return nil }
+        let padX = origin.x
+        let padY = origin.y
 
-        let offsetStart = Int(textStruct.offset_start)
-        let offsetLen = Int(textStruct.offset_len)
-        guard offsetStart >= 0,
-              offsetLen > 0,
-              offsetStart < maxCells else { return nil }
-        let startCol = offsetStart % columns
-        let startRow = offsetStart / columns
+        let start = SelectionCell(col: Int(geometry.start_x), row: Int(geometry.start_y))
+        let end = SelectionCell(col: Int(geometry.end_x), row: Int(geometry.end_y))
 
-        let padX = textStruct.tl_px_x - Double(startCol) * cellW
-        let padY = viewportPadY(cellHeight: cellH)
-            ?? (textStruct.tl_px_y - Double(startRow) * cellH)
-
-        let startX = textStruct.tl_px_x
-        let startY = Double(startRow + 1) * cellH + padY
-
-        // Clamp (rather than reject) the end offset. When the trailing endpoint is
-        // off-screen the core clamps it to the viewport edge and its handle is
-        // hidden anyway, so an imprecise clamped position is harmless.
-        let endOffset = min(offsetStart + offsetLen, maxCells)
-        let endCol = endOffset % columns
-        let endRow = endOffset / columns
-        let endX = Double(endCol) * cellW + padX
-        let endY = Double(endRow) * cellH + padY
+        // Scrolled into history, the core draws rows past the grid down to the
+        // drawable's edge. The keyboard and a glass toolbar cover the lowest ones.
+        let shownBottom = Double(bounds.height - bottomUnderlap)
+        func isShown(_ row: Int) -> Bool {
+            row < rows || (smoothScrollActive && Double(row) * cellH + padY < shownBottom)
+        }
 
         return (
-            startCell: SelectionCell(col: startCol, row: startRow),
-            endCell: SelectionCell(col: endCol, row: endRow),
-            startPoint: CGPoint(x: startX, y: startY),
-            endPoint: CGPoint(x: endX + cellW, y: endY),
+            startCell: start,
+            endCell: end,
+            startPoint: CGPoint(x: Double(start.col) * cellW + padX, y: Double(start.row + 1) * cellH + padY),
+            endPoint: CGPoint(x: Double(end.col + 1) * cellW + padX, y: Double(end.row) * cellH + padY),
             cellWidth: cellW,
             cellHeight: cellH,
             padX: padX,
             padY: padY,
-            columns: columns,
-            rows: rows + 2,
-            startVisible: startVisible,
-            endVisible: endVisible
+            columns: Int(sizeInfo.columns),
+            rows: rows,
+            startVisible: startVisible && isShown(start.row),
+            endVisible: endVisible && isShown(end.row)
         )
     }
 
@@ -4008,28 +3958,17 @@ extension Ghostty.TerminalView {
         )
     }
 
-    private func preferredSelectionEditMenuPoint(fallback: CGPoint) -> CGPoint {
-        guard let metrics = selectionHandleMetrics() else { return fallback }
-
-        let horizontalInset: CGFloat = 20
-        let verticalInset: CGFloat = 16
-        let menuGap: CGFloat = 12
-        let cellHeight = CGFloat(metrics.cellHeight)
-
-        let anchorX = (metrics.startPoint.x + metrics.endPoint.x) / 2
-        let topY = min(metrics.startPoint.y, metrics.endPoint.y)
-        let bottomY = max(metrics.startPoint.y, metrics.endPoint.y) + cellHeight
-
+    /// What the selection's menu keeps clear of: the selected rows on screen and
+    /// the handles at their ends.
+    private func editMenuTarget(for metrics: SelectionHandleMetrics) -> CGRect {
         // The band drawn under the toolbar and keyboard is no place for the menu.
-        let bottomLimit = bounds.height - (enclosingTerminalScrollView?.keyboardParked == true ? 0 : bottomUnderlap) - verticalInset
-        var anchor = CGPoint(x: anchorX, y: topY - menuGap)
-        if anchor.y < verticalInset {
-            anchor.y = min(bottomLimit, bottomY + menuGap)
-        }
-
-        anchor.x = min(max(anchor.x, horizontalInset), bounds.width - horizontalInset)
-        anchor.y = min(max(anchor.y, verticalInset), bottomLimit)
-        return anchor
+        let covered = enclosingTerminalScrollView?.keyboardParked == true ? 0 : bottomUnderlap
+        let shown = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - covered))
+        let stemHeight = selectionHandleStemHeight(for: metrics.cellHeight)
+        let start = selectionHandleFrame(for: .start, anchor: metrics.startPoint, stemHeight: stemHeight)
+        let end = selectionHandleFrame(for: .end, anchor: metrics.endPoint, stemHeight: stemHeight)
+        let target = start.union(end).intersection(shown)
+        return target.isNull ? CGRect(x: shown.midX, y: shown.midY, width: 0, height: 0) : target
     }
 
     /// Lateral offset to apply for an explicit selection-handle drag. The
@@ -4384,6 +4323,18 @@ extension Ghostty.TerminalView {
         return candidates.min { $0.distanceSquared < $1.distanceSquared }?.position
     }
 
+    /// The handle a drag took hold of. The touch areas of a short selection's
+    /// handles overlap, so the view that got the touch can be the wrong one: take
+    /// the one nearest to where the finger went down.
+    func grabbedSelectionHandle(_ gesture: UIGestureRecognizer) -> Ghostty.SelectionHandlePosition? {
+        var point = gesture.location(in: self)
+        if let moved = (gesture as? UIPanGestureRecognizer)?.translation(in: self) {
+            point.x -= moved.x
+            point.y -= moved.y
+        }
+        return hitSelectionHandle(at: point) ?? (gesture.view as? Ghostty.SelectionHandleView)?.position
+    }
+
     private func makeHandleDragGesture() -> UIPanGestureRecognizer {
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handleHandleDragPan(_:)))
         pan.delegate = self
@@ -4413,8 +4364,7 @@ extension Ghostty.TerminalView {
 
         switch gesture.state {
         case .began:
-            let directHandle = (gesture.view as? Ghostty.SelectionHandleView)?.position
-            guard let which = directHandle ?? hitSelectionHandle(at: location) else { return }
+            guard let which = grabbedSelectionHandle(gesture) else { return }
             activeHandleDrag = which
             lastDragCell = approxDragCell(at: location)
 
@@ -4480,7 +4430,7 @@ extension Ghostty.TerminalView {
                 }
             }
 
-        case .ended, .cancelled:
+        case .ended, .cancelled, .failed:
             activeHandleDrag = nil
             lastDragCell = nil
 
@@ -4488,7 +4438,7 @@ extension Ghostty.TerminalView {
 
             // End the native drag with a normal left-button release (queued after
             // any final position), which stops any active auto-scroll.
-            let endLocation = location
+            let endLocation = gesture.state == .ended ? location : nil
             let releasePixelPoint = touchSelectionReleasePoint(for: location).map(viewToPixelCoordinates)
             let owner = Unmanaged.passRetained(self)
             Self.ghosttyAPIQueue.async {
@@ -4499,13 +4449,11 @@ extension Ghostty.TerminalView {
                 let hasSelection = ghostty_surface_has_selection(surfacePtr)
                 DispatchQueue.main.async {
                     let view = owner.takeRetainedValue()
-                    guard view.window != nil else { return }
-                    if hasSelection {
-                        view.updateSelectionHandlePositions()
+                    guard view.window != nil, view.activeHandleDrag == nil else { return }
+                    if hasSelection, let endLocation {
                         view.presentTransientEditMenu(at: endLocation)
-                    } else {
-                        view.hideSelectionHandles()
                     }
+                    view.syncSelectionHandles()
                 }
             }
 
@@ -4516,203 +4464,117 @@ extension Ghostty.TerminalView {
 
     // MARK: - Show / Hide / Update
 
-    func removeSelectionHandleViewsFromWindow() {
+    private func showSelectionHandles(_ metrics: SelectionHandleMetrics) {
         guard let window else { return }
-        removeSelectionHandleViews(in: window)
+        let handles = [Ghostty.SelectionHandlePosition.start, .end].map { position in
+            let handle = Ghostty.SelectionHandleView(position: position)
+            handle.addGestureRecognizer(makeHandleDragGesture())
+            window.addSubview(handle)
+            return handle
+        }
+        selectionStartHandle = handles[0]
+        selectionEndHandle = handles[1]
+        selectionHandlesVisible = true
+        placeSelectionHandles(metrics)
+
+        for handle in handles {
+            handle.transform = CGAffineTransform(scaleX: 0.3, y: 0.3)
+            handle.alpha = 0
+        }
+        UIView.animate(
+            withDuration: 0.25,
+            delay: 0,
+            usingSpringWithDamping: 0.7,
+            initialSpringVelocity: 0,
+            options: [.allowUserInteraction]
+        ) {
+            for handle in handles {
+                handle.transform = .identity
+                handle.alpha = 1
+            }
+        }
+    }
+
+    /// For a selection taller than the viewport, the handle whose endpoint is
+    /// off screen hides but stays in the window, so a drag on it survives.
+    private func placeSelectionHandles(_ metrics: SelectionHandleMetrics) {
+        let stemHeight = selectionHandleStemHeight(for: metrics.cellHeight)
+        func place(_ handle: Ghostty.SelectionHandleView?, at point: CGPoint, visible: Bool) {
+            guard let handle else { return }
+            handle.stemHeight = stemHeight
+            handle.frame = selectionHandleFrame(
+                for: handle.position, anchor: handlePointInWindow(point), stemHeight: stemHeight)
+            handle.isHidden = !visible
+        }
+        place(selectionStartHandle, at: metrics.startPoint, visible: metrics.startVisible)
+        place(selectionEndHandle, at: metrics.endPoint, visible: metrics.endVisible)
+    }
+
+    private func moveSelectionHandles(_ metrics: SelectionHandleMetrics) {
+        UIView.animate(withDuration: 0.05, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
+            self.placeSelectionHandles(metrics)
+        }
+    }
+
+    /// The loupe is not torn down here: the gesture that shows it hides it on
+    /// its terminal state.
+    func hideSelectionHandles(animated: Bool = true) {
+        let handles = [selectionStartHandle, selectionEndHandle].compactMap { $0 }
+        // The handles leave the state at once. One shown again during the fade is
+        // a new view, which the end of the fade must not touch.
         selectionStartHandle = nil
         selectionEndHandle = nil
-        selectionHandlesVisible = false
-    }
-
-    private func removeSelectionHandleViews(in view: UIView) {
-        for subview in view.subviews {
-            if subview is Ghostty.SelectionHandleView {
-                subview.removeFromSuperview()
-            } else {
-                removeSelectionHandleViews(in: subview)
-            }
+        if selectionHandlesVisible { selectionHandlesVisible = false }
+        // Disabling cancels a drag in progress, whose handler releases the button
+        // the core still holds.
+        for handle in handles {
+            handle.gestureRecognizers?.forEach { $0.isEnabled = false }
         }
-    }
+        lastDragCell = nil
+        activeHandleDrag = nil
 
-    func showSelectionHandles(triggerFeedback: Bool = false) {
-        guard selectionHandlesCanBePresented() else {
-            hideSelectionHandles(animated: false)
+        guard animated, !handles.isEmpty else {
+            handles.forEach { $0.removeFromSuperview() }
             return
         }
-        guard let metrics = selectionHandleMetrics() else { return }
-        guard let window = self.window else { return }
-        let stemHeight = selectionHandleStemHeight(for: metrics.cellHeight)
-
-        removeSelectionHandleViewsFromWindow()
-
-        let startHandle = Ghostty.SelectionHandleView(position: .start)
-        startHandle.stemHeight = stemHeight
-        startHandle.addGestureRecognizer(makeHandleDragGesture())
-        window.addSubview(startHandle)
-        selectionStartHandle = startHandle
-
-        let endHandle = Ghostty.SelectionHandleView(position: .end)
-        endHandle.stemHeight = stemHeight
-        endHandle.addGestureRecognizer(makeHandleDragGesture())
-        window.addSubview(endHandle)
-        selectionEndHandle = endHandle
-
-        let startInWindow = handlePointInWindow(metrics.startPoint)
-        let endInWindow = handlePointInWindow(metrics.endPoint)
-
-        startHandle.frame = selectionHandleFrame(for: .start, anchor: startInWindow, stemHeight: stemHeight)
-        endHandle.frame = selectionHandleFrame(for: .end, anchor: endInWindow, stemHeight: stemHeight)
-
-        // For a selection taller than the viewport, only show the handle whose
-        // endpoint is currently on screen.
-        applyHandleVisibility(startVisible: metrics.startVisible, endVisible: metrics.endVisible)
-
-        if !selectionHandlesVisible {
-            startHandle.transform = CGAffineTransform(scaleX: 0.3, y: 0.3)
-            startHandle.alpha = 0
-            endHandle.transform = CGAffineTransform(scaleX: 0.3, y: 0.3)
-            endHandle.alpha = 0
-
-            UIView.animate(
-                withDuration: 0.25,
-                delay: 0,
-                usingSpringWithDamping: 0.7,
-                initialSpringVelocity: 0,
-                options: [.allowUserInteraction]
-            ) {
-                startHandle.transform = .identity
-                startHandle.alpha = 1
-                endHandle.transform = .identity
-                endHandle.alpha = 1
+        UIView.animate(withDuration: 0.2, animations: {
+            for handle in handles {
+                handle.transform = CGAffineTransform(scaleX: 0.3, y: 0.3)
+                handle.alpha = 0
             }
-
-            #if !os(visionOS)
-            if triggerFeedback {
-                let generator = UIImpactFeedbackGenerator(style: .light)
-                generator.impactOccurred()
-            }
-            #endif
-        }
-
-        selectionHandlesVisible = true
+        }, completion: { _ in
+            handles.forEach { $0.removeFromSuperview() }
+        })
     }
 
-    func hideSelectionHandles(animated: Bool = true) {
-        let startHandle = selectionStartHandle
-        let endHandle = selectionEndHandle
-
-        let cleanup = { [weak self] in
-            startHandle?.removeFromSuperview()
-            endHandle?.removeFromSuperview()
-            self?.selectionStartHandle = nil
-            self?.selectionEndHandle = nil
-            self?.selectionHandlesVisible = false
-            self?.lastDragCell = nil
-            self?.activeHandleDrag = nil
-            // The magnifier loupe is intentionally NOT torn down here. Its
-            // lifecycle is owned by the gesture/touch handlers that show it
-            // (capture long-press, selection long-press, handle drag, finger
-            // drag), each of which hides it on its terminal state. Disposing it
-            // here would kill the capture-mode loupe, because the per-frame
-            // syncSelectionHandleVisibility() calls hideSelectionHandles() while
-            // no native selection exists.
-        }
-
-        guard selectionHandlesVisible else {
-            cleanup()
-            return
-        }
-
-        if animated {
-            UIView.animate(withDuration: 0.2, animations: {
-                startHandle?.transform = CGAffineTransform(scaleX: 0.3, y: 0.3)
-                startHandle?.alpha = 0
-                endHandle?.transform = CGAffineTransform(scaleX: 0.3, y: 0.3)
-                endHandle?.alpha = 0
-            }, completion: { _ in
-                cleanup()
-            })
-        } else {
-            cleanup()
-        }
-    }
-
+    /// Follow the selection while a finger drags it, loupe included.
     func updateSelectionHandlePositions() {
-        guard selectionHandlesVisible else { return }
-
-        // While a handle is being dragged, the selection can extend past the
-        // viewport via auto-scroll. The fixed endpoint then sits off-screen and
-        // the core clamps its reported geometry to the viewport edge — that is
-        // expected, so never tear the handles down mid-drag (doing so removes the
-        // handle view the pan gesture is attached to and kills the drag).
-        let dragging = activeHandleDrag != nil
-
-        guard selectionHandlesCanBePresented() else {
-            if !dragging { hideSelectionHandles(animated: false) }
+        // The initial drag hides both handles. Refresh its loupe when the
+        // viewport or parked selection advances under a stationary finger.
+        if isSelecting, activeHandleDrag == nil, let point = selectionMagnifierPoint {
+            updateCaptureMagnifier(at: point)
+        }
+        guard let dragged = activeHandleDrag else {
+            syncSelectionHandles()
             return
         }
 
-        guard let metrics = selectionHandleMetrics() else {
-            if dragging, let point = selectionMagnifierPoint, let handle = activeHandleDrag {
-                if selectionLoupe != nil {
-                    syncNativeHandleDragLoupe(touchPoint: point, metrics: nil)
-                } else {
-                    updateCustomSelectionMagnifier(
-                        at: point,
-                        horizontalOffset: Self.handleMagnifierOffset(for: handle)
-                    )
-                }
-            } else if !dragging {
-                hideSelectionHandles()
-            }
-            return
-        }
-        if dragging, let point = selectionMagnifierPoint, let handle = activeHandleDrag {
+        // Auto-scroll can carry the fixed endpoint, or for a moment the whole
+        // selection, out of the viewport. The handles stay up regardless: the
+        // drag lives on one of them.
+        guard selectionHandlesVisible, selectionHandlesCanBePresented() else { return }
+        let metrics = selectionHandleMetrics()
+        if let point = selectionMagnifierPoint {
             if selectionLoupe != nil {
                 syncNativeHandleDragLoupe(touchPoint: point, metrics: metrics)
             } else {
                 updateCustomSelectionMagnifier(
                     at: point,
-                    horizontalOffset: Self.handleMagnifierOffset(for: handle)
+                    horizontalOffset: Self.handleMagnifierOffset(for: dragged)
                 )
             }
         }
-        // Tear down only when neither endpoint is on screen (and not mid-drag).
-        // A cross-viewport selection keeps one endpoint visible; we position both
-        // but hide the one whose endpoint scrolled off (see applyHandleVisibility).
-        guard dragging || metrics.startVisible || metrics.endVisible else {
-            hideSelectionHandles(animated: false)
-            return
-        }
-
-        let stemHeight = selectionHandleStemHeight(for: metrics.cellHeight)
-        let startInWindow = handlePointInWindow(metrics.startPoint)
-        let endInWindow = handlePointInWindow(metrics.endPoint)
-
-        UIView.animate(withDuration: 0.05, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
-            self.selectionStartHandle?.stemHeight = stemHeight
-            self.selectionStartHandle?.frame = self.selectionHandleFrame(
-                for: .start,
-                anchor: startInWindow,
-                stemHeight: stemHeight
-            )
-            self.selectionEndHandle?.stemHeight = stemHeight
-            self.selectionEndHandle?.frame = self.selectionHandleFrame(
-                for: .end,
-                anchor: endInWindow,
-                stemHeight: stemHeight
-            )
-        }
-        applyHandleVisibility(startVisible: metrics.startVisible, endVisible: metrics.endVisible)
-    }
-
-    /// Show only the handle(s) whose endpoint is within the viewport. For a
-    /// selection taller than the viewport the off-screen endpoint's handle is
-    /// hidden but kept in the hierarchy so an in-flight drag (and the other
-    /// handle's gesture) survives.
-    private func applyHandleVisibility(startVisible: Bool, endVisible: Bool) {
-        selectionStartHandle?.isHidden = !startVisible
-        selectionEndHandle?.isHidden = !endVisible
+        if let metrics { moveSelectionHandles(metrics) }
     }
 
     /// Check if a point (in TerminalView coordinates) is inside either selection handle.
@@ -4720,38 +4582,51 @@ extension Ghostty.TerminalView {
         return hitSelectionHandle(at: point) != nil
     }
 
-    func syncSelectionHandleVisibility(forActiveSurface isActiveSurface: Bool = true) {
-        guard isActiveSurface else {
+    /// Make the handles, and the menu a selection opened, match the core's
+    /// selection. Safe to call at any time; whatever may have changed the
+    /// selection, the text under it or the pane's place only has to call this.
+    func syncSelectionHandles() {
+        guard selectionHandlesCanBePresented() else {
             hideSelectionHandles(animated: false)
-            return
-        }
-
-        guard activeHandleDrag == nil else { return }
-
-        guard let metrics = selectionHandleMetrics() else {
-            hideSelectionHandles(animated: false)
-            if hasTerminalTextSelection {
-                return
+            // Search and Compose keep the handles away but not the menu.
+            if selectionMenuTarget != nil,
+               !isTabVisible || selectionUIExternallyOccluded || selectionUISwipeSuppressed || !hasTerminalTextSelection {
+                dismissSelectionMenu()
             }
-            selectionWasTouchInitiated = false
             return
         }
-
-        guard metrics.startVisible || metrics.endVisible else {
+        // A drag keeps its handles through auto-scroll. Its end syncs again.
+        guard activeHandleDrag == nil, tracksSelectionUI else { return }
+        // A new touch selection shows its handles once the finger lifts.
+        guard !isSelecting else {
             hideSelectionHandles(animated: false)
-            if hasTerminalTextSelection {
-                return
-            }
-            selectionWasTouchInitiated = false
+            return
+        }
+        // A scroll or pinch puts the handles away until it settles, and syncs then.
+        let settling = isPinchingFont || enclosingTerminalScrollView?.isLiveScrolling == true
+        guard selectionHandlesVisible || selectionMenuTarget != nil || !settling else { return }
+        guard let metrics = selectionHandleMetrics(), metrics.startVisible || metrics.endVisible else {
+            hideSelectionHandles(animated: false)
+            dismissSelectionMenu()
+            // One that only scrolled away gets its handles back with it.
+            if !hasTerminalTextSelection { selectionWasTouchInitiated = false }
             return
         }
 
-        if !selectionHandlesVisible && selectionWasTouchInitiated {
-            showSelectionHandles()
-        } else if selectionHandlesVisible {
-            // Already shown; refresh which handle is visible as the selection's
-            // endpoints scroll in and out of the viewport.
-            applyHandleVisibility(startVisible: metrics.startVisible, endVisible: metrics.endVisible)
+        if selectionHandlesVisible, selectionStartHandle?.superview !== window {
+            hideSelectionHandles(animated: false)
+        }
+        if selectionHandlesVisible {
+            moveSelectionHandles(metrics)
+        } else if selectionWasTouchInitiated, !settling {
+            showSelectionHandles(metrics)
+        }
+        if selectionMenuTarget != nil {
+            let target = editMenuTarget(for: metrics)
+            if target != selectionMenuTarget {
+                selectionMenuTarget = target
+                editMenuInteraction?.updateVisibleMenuPosition(animated: false)
+            }
         }
     }
 }

@@ -287,16 +287,6 @@ extension MainView {
             self.toggleSplitZoom()
         }
 
-        observerBag.observeOnMainActor(.nextPaneZoom) { [self] notification in
-            guard self.shouldHandleNotification(notification) else { return }
-            self.cyclePaneZoom(forward: true)
-        }
-
-        observerBag.observeOnMainActor(.previousPaneZoom) { [self] notification in
-            guard self.shouldHandleNotification(notification) else { return }
-            self.cyclePaneZoom(forward: false)
-        }
-
         observerBag.observeOnMainActor(.equalizeSplits) { [self] notification in
             // Handle both UIKeyCommand (with terminal) and SwiftUI Commands (nil object)
             guard self.shouldHandleNotification(notification) else { return }
@@ -506,13 +496,7 @@ extension MainView {
                   let focusedTerminal = terminals[selectedTabIndex].focusedTerminal,
                   focusedTerminal.surface != nil
             else { return }
-            Ghostty.logger.info("Increasing font size for focused terminal")
-            if focusedTerminal.applyTmuxWindowFontSize(delta: 1) { return }
-            focusedTerminal.changeLocalFontSize(delta: 1)
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 50_000_000)
-                focusedTerminal.updatePTYSize()
-            }
+            focusedTerminal.stepFontSize(larger: true)
         }
 
         observerBag.observeOnMainActor(.decreaseFontSize) { [self] notification in
@@ -522,13 +506,7 @@ extension MainView {
                   let focusedTerminal = terminals[selectedTabIndex].focusedTerminal,
                   focusedTerminal.surface != nil
             else { return }
-            Ghostty.logger.info("Decreasing font size for focused terminal")
-            if focusedTerminal.applyTmuxWindowFontSize(delta: -1) { return }
-            focusedTerminal.changeLocalFontSize(delta: -1)
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 50_000_000)
-                focusedTerminal.updatePTYSize()
-            }
+            focusedTerminal.stepFontSize(larger: false)
         }
 
         observerBag.observeOnMainActor(.resetFontSize) { [self] notification in
@@ -538,13 +516,7 @@ extension MainView {
                   let focusedTerminal = terminals[selectedTabIndex].focusedTerminal,
                   focusedTerminal.surface != nil
             else { return }
-            Ghostty.logger.info("Resetting font size for focused terminal")
-            if focusedTerminal.resetTmuxWindowFontSize() { return }
-            focusedTerminal.resetLocalFontSize()
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 50_000_000)
-                focusedTerminal.updatePTYSize()
-            }
+            focusedTerminal.resetPaneFontSize()
         }
 
         observerBag.observeOnMainActor(.startSearch) { [self] notification in

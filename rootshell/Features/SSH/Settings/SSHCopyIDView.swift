@@ -158,15 +158,9 @@ struct SSHCopyIDView: View {
                 // Key to install
                 Section("Key to Install") {
                     HStack {
-                        Label(key.name, systemImage: "key")
+                        Label(key.badgedName, systemImage: key.yubiKeyInfo == nil ? "key" : "key.viewfinder")
                         Spacer()
-                        Text(key.badgeLabel)
-                            .font(.caption)
-                            .themedForeground(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(sheetThemeColors?.rowBackground ?? Color(uiColor: .tertiarySystemGroupedBackground))
-                            .cornerRadius(4)
+                        KeyTypeBadge(key: key)
                     }
                     .themedRow()
                 }
@@ -246,14 +240,14 @@ struct SSHCopyIDView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
+                    PanelBarButton.close("Cancel") {
                         cancelInstall()
                         dismiss()
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if result != nil && error == nil {
-                        Button("Done") { dismiss() }
+                        PanelBarButton.confirm("Done") { dismiss() }
                     }
                 }
             }

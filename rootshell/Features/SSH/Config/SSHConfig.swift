@@ -244,6 +244,30 @@ struct SSHConfig: Codable, Hashable {
     /// nil for backward compat — old profiles decode fine without it.
     var keyResolutionHints: [String: KeyResolutionHint]? = nil
 
+    /// Runtime-only options of a local shell invocation, excluded from CodingKeys.
+    struct ShellOptions: Hashable, Sendable {
+        var addressFamily: String?
+        var batch = false
+        var strict = false
+        var compressionRequested = false
+        var quiet = false
+        var verbosity = 0
+        var noSession = false
+        var nullStdin = false
+        var noTTY = false
+    }
+    var shellOptions = ShellOptions()
+
+    var connectionDiagnostic: String? {
+        guard !shellOptions.quiet else { return nil }
+        var text = shellOptions.compressionRequested ? "Warning: SSH compression is unavailable. Continuing uncompressed.\n" : ""
+        guard shellOptions.verbosity > 0 else { return text.isEmpty ? nil : text }
+        text += "debug1: Connecting to \(host) port \(port) as \(username).\n"
+        if shellOptions.verbosity >= 2 { text += "debug2: \(jumpChain.count) jump host(s).\n" }
+        if shellOptions.verbosity >= 3 { text += "debug3: \(portForwardConfig.forwards.count) forward(s).\n" }
+        return text
+    }
+
     /// Remote command to execute via SSH exec request instead of interactive shell.
     /// Not persisted — remote commands are one-off from CLI parsing.
     /// Takes precedence over tmuxAutoEnable.
@@ -266,174 +290,6 @@ struct SSHConfig: Codable, Hashable {
     /// Not persisted - only used at runtime to determine auth type for connection history
     var usedSavedJumpPassword: Bool = false
 
-    /// Authentication method for SSH
-    enum AuthMethod: Codable, Hashable {
-        case password(String)  // Password authentication (password provided inline)
-        case savedPassword     // Password stored in Keychain (lookup by connection key)
-        case key(UUID)         // SSH key authentication (key ID)
-        case none              // No authentication (Tailscale/WireGuard pre-authenticated)
-        case keyboardInteractive   // Keyboard-interactive (RFC 4256): server-driven prompts (OTP/2FA/PAM)
-        /// An auth method written by a newer app version that this build does not
-        /// recognise. Preserved verbatim so a synced profile is neither dropped nor
-        /// lossily rewritten. Not connectable on this version.
-        case unknown(rawType: String)
-
-        private enum CodingKeys: String, CodingKey {
-            case type
-            case keyID
-        }
-
-        private enum MethodType: String, Codable {
-            case password
-            case savedPassword
-            case key
-            case none
-            case keyboardInteractive
-        }
-
-        private enum LegacyCodingKeys: String, CodingKey {
-            case password
-            case savedPassword
-            case key
-            case none
-        }
-
-        private enum LegacyAssociatedValueKeys: String, CodingKey {
-            case _0
-        }
-
-        var isPassword: Bool {
-            if case .password = self { return true }
-            return false
-        }
-
-        var isSavedPassword: Bool {
-            if case .savedPassword = self { return true }
-            return false
-        }
-
-        var isKey: Bool {
-            if case .key = self { return true }
-            return false
-        }
-
-        var isNone: Bool {
-            if case .none = self { return true }
-            return false
-        }
-
-        var isKeyboardInteractive: Bool {
-            if case .keyboardInteractive = self { return true }
-            return false
-        }
-
-        /// True for an auth method written by a newer app version that this build
-        /// cannot use. Such connections should not be attempted.
-        var isUnknown: Bool {
-            if case .unknown = self { return true }
-            return false
-        }
-
-        /// Returns true if this auth method uses password (either inline or saved)
-        var usesPassword: Bool {
-            switch self {
-            case .password, .savedPassword:
-                return true
-            default:
-                return false
-            }
-        }
-
-        var keyID: UUID? {
-            if case .key(let id) = self { return id }
-            return nil
-        }
-
-        var password: String? {
-            if case .password(let pwd) = self { return pwd }
-            return nil
-        }
-
-        init(from decoder: Decoder) throws {
-            if let container = try? decoder.container(keyedBy: CodingKeys.self),
-               let typeString = try? container.decode(String.self, forKey: .type) {
-                // Decode the discriminator as a raw string (not MethodType) so an
-                // auth type written by a newer app version maps to `.unknown`
-                // instead of throwing — which would otherwise drop the whole
-                // synced profile on this (older) build. See AuthMethod.unknown.
-                guard let method = MethodType(rawValue: typeString) else {
-                    self = .unknown(rawType: typeString)
-                    return
-                }
-                switch method {
-                case .password:
-                    self = .password("")
-                case .savedPassword:
-                    self = .savedPassword
-                case .key:
-                    let keyID = try container.decode(UUID.self, forKey: .keyID)
-                    self = .key(keyID)
-                case .none:
-                    self = .none
-                case .keyboardInteractive:
-                    self = .keyboardInteractive
-                }
-                return
-            }
-
-            let container = try decoder.container(keyedBy: LegacyCodingKeys.self)
-            if container.contains(.password) {
-                if let nested = try? container.nestedContainer(keyedBy: LegacyAssociatedValueKeys.self, forKey: .password),
-                   let password = try? nested.decode(String.self, forKey: ._0) {
-                    self = .password(password)
-                } else {
-                    self = .password("")
-                }
-                return
-            }
-            if container.contains(.savedPassword) {
-                self = .savedPassword
-                return
-            }
-            if container.contains(.key) {
-                let nested = try container.nestedContainer(keyedBy: LegacyAssociatedValueKeys.self, forKey: .key)
-                let keyID = try nested.decode(UUID.self, forKey: ._0)
-                self = .key(keyID)
-                return
-            }
-            if container.contains(.none) {
-                self = .none
-                return
-            }
-
-            throw DecodingError.dataCorrupted(
-                .init(codingPath: decoder.codingPath, debugDescription: "Unsupported SSH auth method payload")
-            )
-        }
-
-        func encode(to encoder: Encoder) throws {
-            var container = encoder.container(keyedBy: CodingKeys.self)
-            switch self {
-            case .password:
-                // Password values are never persisted to JSON.
-                try container.encode(MethodType.password, forKey: .type)
-            case .savedPassword:
-                try container.encode(MethodType.savedPassword, forKey: .type)
-            case .key(let keyID):
-                try container.encode(MethodType.key, forKey: .type)
-                try container.encode(keyID, forKey: .keyID)
-            case .none:
-                try container.encode(MethodType.none, forKey: .type)
-            case .keyboardInteractive:
-                try container.encode(MethodType.keyboardInteractive, forKey: .type)
-            case .unknown(let rawType):
-                // Re-emit the original discriminator verbatim so round-tripping
-                // through this version does not corrupt the synced value.
-                try container.encode(rawType, forKey: .type)
-            }
-        }
-    }
-
     /// Configuration for an SSH jump host (bastion/proxy)
     struct JumpHostConfig: Codable, Hashable {
         /// The hostname or IP address of the jump host
@@ -447,6 +303,9 @@ struct SSHConfig: Codable, Hashable {
 
         /// The authentication method for the jump host
         var authMethod: AuthMethod
+
+        /// Runtime only. Inherited from the invoking client during credential resolution.
+        var batchMode = false
 
         /// Additional keys to try if primary key fails (from default keys list)
         var fallbackKeyIDs: [UUID]? = nil
@@ -567,7 +426,8 @@ struct SSHConfig: Codable, Hashable {
             let password = try await SSHPasswordManager.shared.loadPassword(
                 host: host,
                 port: port,
-                username: username
+                username: username,
+                batchMode: shellOptions.batch
             )
             resolved.authMethod = .password(password)
             resolved.usedSavedPassword = true
@@ -576,11 +436,13 @@ struct SSHConfig: Codable, Hashable {
         // Resolve jump host auth if needed
         var chain = resolved.jumpChain
         for index in chain.indices {
+            chain[index].batchMode = shellOptions.batch
             guard case .savedPassword = chain[index].authMethod else { continue }
             let jumpPassword = try await SSHPasswordManager.shared.loadPassword(
                 host: chain[index].host,
                 port: chain[index].port,
-                username: chain[index].username
+                username: chain[index].username,
+                batchMode: shellOptions.batch
             )
             chain[index].authMethod = .password(jumpPassword)
             // History reads this flag as hop 1's; later hops are recorded per hop.
@@ -1020,6 +882,30 @@ struct SSHConfig: Codable, Hashable {
             return baseMoshSessionCommand
         }
         return InitialDirectoryCommand.moshSessionCommand(directory: initialDirectory, wrapping: baseMoshSessionCommand)
+    }
+
+    /// Whether connecting runs something that may be `tmux -CC`, rather than
+    /// leaving the user at a shell.
+    var runsCommandOnConnect: Bool {
+        tmuxAutoEnable || muxResumeTarget != nil
+            || remoteCommand?.isEmpty == false || launchCommand?.isEmpty == false
+    }
+
+    /// Whether connecting is known to start `tmux -CC`. A script that does it
+    /// for the user cannot be recognized.
+    var startsTmuxControlMode: Bool {
+        if let muxResumeTarget { return muxResumeTarget.type == .tmux && muxResumeTarget.controlMode }
+        // A remote command leaves no shell to type a launch command into.
+        if let remoteCommand, !remoteCommand.isEmpty { return Self.startsTmuxControlMode(remoteCommand) }
+        if Self.startsTmuxControlMode(launchCommand) { return true }
+        guard tmuxAutoEnable, muxAutoStart(isMosh: false) != nil else { return false }
+        if let custom = Self.tmuxGlobalCustomCommand { return Self.startsTmuxControlMode(custom) }
+        return tmuxAutoMode == .control
+    }
+
+    private static func startsTmuxControlMode(_ command: String?) -> Bool {
+        let words = (command ?? "").split { !$0.isLetter && !$0.isNumber && !"-_./".contains($0) }
+        return words.contains("-CC") && words.contains { $0 == "tmux" || $0.hasSuffix("/tmux") }
     }
 
     /// Resolve the command and its fallback together. An explicit attachment,

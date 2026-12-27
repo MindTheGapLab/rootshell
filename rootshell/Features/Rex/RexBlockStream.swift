@@ -20,6 +20,9 @@ nonisolated final class RexBlockStream: @unchecked Sendable {
         case live(cols: Int, rows: Int, hold: Int?)
         case resized(cols: Int, rows: Int, owner: String?, hold: Int?)
         case childExited(code: Int)
+        /// The pane has read the output that followed typed input the server
+        /// had by this time.
+        case echoed(sentBefore: UInt64)
         /// The block closed, or its stream cannot be had.
         case ended(String?)
     }
@@ -49,6 +52,10 @@ nonisolated final class RexBlockStream: @unchecked Sendable {
     private struct State {
         var stopped = false
         var stream: RexDataStream?
+        /// The newest typed input the server has had, and what the ping now
+        /// out will prove the echo of. See `inputReceived`.
+        var received: UInt64 = 0
+        var proving: UInt64?
     }
 
     /// The surface a snapshot's screen went into. Its scrollback goes only
@@ -111,17 +118,61 @@ nonisolated final class RexBlockStream: @unchecked Sendable {
 
     private var isStopped: Bool { state.withLock { $0.stopped } }
 
+    // MARK: - Typed input
+
+    /// The server has had the typed input sent at or before `sentAt`. Its
+    /// answer came on another connection, so it says nothing of the echo; a
+    /// ping sent on this one now is answered behind it. One is out at a time.
+    func inputReceived(_ sentAt: UInt64) {
+        let stream = state.withLock { state -> RexDataStream? in
+            guard sentAt > state.received else { return nil }
+            state.received = sentAt
+            guard state.proving == nil, let stream = state.stream else { return nil }
+            state.proving = sentAt
+            return stream
+        }
+        if let stream { prove(sentAt, on: stream) }
+        // Typing got through elsewhere, so this connection should answer too.
+        state.withLock { $0.stream }?.probe()
+    }
+
+    private func prove(_ sentAt: UInt64, on stream: RexDataStream) {
+        stream.ping { [weak self, weak stream] in
+            guard let self, let stream else { return }
+            let (current, next) = self.state.withLock { state -> (Bool, UInt64?) in
+                guard state.stream === stream, state.proving == sentAt else { return (false, nil) }
+                state.proving = state.received > sentAt ? state.received : nil
+                return (true, state.proving)
+            }
+            guard current else { return }
+            if let next { self.prove(next, on: stream) }
+            Task {
+                // Output written for a new size waits for the pane to get there.
+                await self.output.waitUntilReleased()
+                await self.settled()
+                self.emit(.echoed(sentBefore: sentAt))
+            }
+        }
+    }
+
     private func run(first: String?) async {
         var nextTicket = first
         // `received` counts every byte the socket delivered, including what
         // is still held (part of the snapshot, the start of a message), so a
         // resume continues with the same snapshot and the same parser.
-        var resume: (
+        typealias Resume = (
             token: Data, received: UInt64, nonce: UInt64, parser: RexTerminalStreamParser,
             snapshot: Snapshot?, proven: Bool, until: Date
-        )?
+        )
+        var resume: Resume?
+        /// Failures that are likely to repeat: they end the stream.
         var failures = 0
+        /// Connections in a row that did not last. The network is not the
+        /// stream's fault, so these only slow the next try down.
+        var drops = 0
         while !isStopped {
+            var resuming: Resume?
+            var openedAt: ContinuousClock.Instant?
             do {
                 let stream: RexDataStream
                 var parser: RexTerminalStreamParser
@@ -131,7 +182,9 @@ nonisolated final class RexBlockStream: @unchecked Sendable {
                 let startsOver: Bool
                 if let pending = resume, pending.until > Date() {
                     resume = nil
+                    resuming = pending
                     stream = try await RexDataStream.resume(transport: transport, token: pending.token, received: pending.received)
+                    resuming = nil
                     if stream.nonce == pending.nonce {
                         parser = pending.parser
                     } else if pending.snapshot == nil, pending.parser.isBetweenMessages {
@@ -164,16 +217,22 @@ nonisolated final class RexBlockStream: @unchecked Sendable {
                 }
                 // Checked and cleared together: a stream that was stopped
                 // while it connected must not clear what its successor holds.
-                let accepted = state.withLock { state -> Bool in
-                    guard !state.stopped else { return false }
+                let (accepted, unproven) = state.withLock { state -> (Bool, UInt64?) in
+                    guard !state.stopped else { return (false, nil) }
                     state.stream = stream
                     if startsOver { output.reset() }
-                    return true
+                    // A ping out on the connection this replaces is lost.
+                    if state.proving != nil { state.proving = state.received }
+                    return (true, state.proving)
                 }
                 guard accepted else {
                     stream.drop()
                     return
                 }
+                openedAt = .now
+                // A reader held up here is not silence: only a wait for bytes is.
+                if transport.openTimeout != nil { stream.keepAlive(every: 30, limit: 30) }
+                if let unproven { prove(unproven, on: stream) }
                 // A stream has proved itself once its snapshot is in: one the
                 // socket cannot carry fails the same way every time, resumed
                 // or not.
@@ -214,19 +273,28 @@ nonisolated final class RexBlockStream: @unchecked Sendable {
                 emit(.ended(nil))
                 return
             } catch let error as RexDataStreamError where error.canRestart {
-                // A new ticket starts the stream over, snapshot first.
+                // A new ticket starts the stream over, snapshot first. If the
+                // link broke before the server answered, the old one still counts.
+                if error == .interrupted { resume = resuming }
             } catch is CancellationError {
                 return
             } catch {
                 guard !isStopped else { return }
-                failures += 1
-                if failures >= 5 {
-                    emit(.ended((error as? LocalizedError)?.errorDescription ?? (error as NSError).localizedDescription))
-                    return
+                if RexDataStreamError.isLikelyToRepeat(error) {
+                    failures += 1
+                    if failures >= 5 {
+                        emit(.ended((error as? LocalizedError)?.errorDescription ?? (error as NSError).localizedDescription))
+                        return
+                    }
+                } else {
+                    // The server never answered: what it kept is still there.
+                    resume = resuming
                 }
             }
             guard !isStopped else { return }
-            try? await Task.sleep(for: .milliseconds(failures == 0 ? 100 : min(4000, 250 << failures)))
+            if let openedAt, openedAt.duration(to: .now) > .seconds(10) { drops = 0 }
+            try? await Task.sleep(for: .milliseconds(min(8000, 100 << max(drops, failures))))
+            drops = min(drops + 1, 7)
         }
     }
 

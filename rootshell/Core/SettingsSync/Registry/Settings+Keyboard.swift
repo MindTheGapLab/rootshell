@@ -86,6 +86,11 @@ nonisolated extension Settings {
             "terminalTouchKeyboardPhosphorColor", default: TerminalTouchKeyboardModel.PhosphorColor.green,
             group: .keyboard, policy: .localByDefault,
             configKey: "terminal-touch-keyboard-phosphor-color", title: String(localized: "Phosphor Color"))
+        /// Scales Neon Grid's light: the scene, the tubes and what typing sets off.
+        static let touchNeonBrightness = SettingKey(
+            "terminalTouchKeyboardNeonBrightness", default: 1.0, group: .keyboard, policy: .localByDefault,
+            configKey: "terminal-touch-keyboard-neon-brightness", range: TerminalTouchKeyboardModel.neonBrightnessRange,
+            title: String(localized: "Neon Brightness"))
         static let touchClickSound = SettingKey(
             "terminalTouchKeyboardClickSound", default: false, group: .keyboard, policy: .localByDefault,
             configKey: "terminal-touch-keyboard-click-sound", title: String(localized: "Key Click Sounds"))
@@ -161,7 +166,7 @@ nonisolated extension Settings {
             swapCommandOption.erased, optionKeyAsAlt.erased, forceASCIIKeyboard.erased, doubleSpaceForPeriod.erased, composeAutocorrect.erased,
             writingAssistance.erased, touchEnabled.erased, touchInTextFields.erased, touchLayout.erased, touchLayouts.erased, touchSuggestions.erased, touchHaptics.erased, touchCharacterPreview.erased,
             touchHeight.erased, touchHeightDuoFront.erased, touchSplit.erased, touchGlyphs.erased, touchStyle.erased, touchThemeAware.erased, touchLetterPrediction.erased,
-            touchSteampunkThemeAwareKeycaps.erased, touchGlassThemeKeys.erased, touchPhosphorColor.erased, touchClickSound.erased,
+            touchSteampunkThemeAwareKeycaps.erased, touchGlassThemeKeys.erased, touchPhosphorColor.erased, touchNeonBrightness.erased, touchClickSound.erased,
             spaceCursorSpeed.erased, touchStatePerTab.erased, touchSystemFloating.erased, touchFloatingGlassStyle.erased, touchFloatingGlassTintOpacity.erased,
             touchChooserPresented.erased,
             useSystemKeyRepeat.erased, keyRepeat.erased, keyRepeatDelay.erased, keyRepeatInterval.erased,
@@ -196,6 +201,10 @@ nonisolated extension Settings {
             "keyboardToolbarHideInScrollback", default: true, group: .keyboardToolbar, policy: .localByDefault,
             configKey: "keyboard-toolbar-hide-in-scrollback",
             title: String(localized: "Hide Keyboard in Scrollback", comment: "Setting title"))
+        static let hideInFullScreenApps = SettingKey(
+            "keyboardToolbarHideInFullScreenApps", default: true, group: .keyboardToolbar, policy: .localByDefault,
+            configKey: "keyboard-toolbar-hide-in-full-screen-apps",
+            title: String(localized: "Hide Keyboard in Full-Screen Apps", comment: "Setting title"))
         static let resizeGridInScrollback = SettingKey(
             "keyboardToolbarResizeGridInScrollback", default: false, group: .keyboardToolbar, policy: .localByDefault,
             configKey: "keyboard-toolbar-resize-grid-in-scrollback",
@@ -301,6 +310,9 @@ nonisolated extension Settings {
         static let remoteScreenStripExpanded = SettingKey(
             "remoteScreenToolbarStripExpanded", default: true, group: .keyboardToolbar, policy: .localByDefault,
             title: String(localized: "Show Toolbar Keys in Remote Screen Controls", comment: "Setting title"))
+        static let hasSeenPinHint = SettingKey(
+            "keyboardToolbarHasSeenPinHint", default: false, group: .keyboardToolbar, policy: .deviceOnly,
+            title: String(localized: "Keep Keyboard Hidden Tip Seen", comment: "Setting title"))
 
         static let all: [AnySettingDefinition] = [
             config.erased, screenSharingConfig.erased, kvmConfig.erased, customKeys.erased, savedLayouts.erased,
@@ -312,7 +324,7 @@ nonisolated extension Settings {
             minKeyWidthPhone.erased, minKeyWidthPad.erased, minKeyWidthDuoInner.erased, minKeyWidthDuoFront.erased,
             persistent.erased, showWithHardwareKeyboard.erased, arrowJoystickMode.erased,
             remoteScreenStripExpanded.erased, glassBarWithTerminalKeyboard.erased, hideInScrollback.erased,
-            resizeGridInScrollback.erased,
+            resizeGridInScrollback.erased, hideInFullScreenApps.erased, hasSeenPinHint.erased,
         ]
 
         /// The key holding a context's layout.

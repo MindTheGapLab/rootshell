@@ -60,7 +60,6 @@ extension Ghostty.TerminalView: TerminalSessionControllerHost {
         let base = outputPipeline.makeSessionOutputSink(
             useOutputCoalescer: shouldUseOutputCoalescer,
             keepsReplaysWhole: isRexPane,
-            terminalUUID: uuid,
             noteGatewayInboundBytes: { [weak self] byteCount in
                 guard let self else { return }
                 let ownerKey = self.tmuxGatewayOwnerKey
@@ -178,6 +177,12 @@ extension Ghostty.TerminalView: TerminalSessionControllerHost {
 
         self.refreshTypingPrediction()
 
+        // A multiplexer that lost its connection with the old session can use
+        // this one now, rather than when its backoff runs out.
+        herdrController?.gatewayDidReconnect()
+        herdrCoreController?.gatewayDidReconnect()
+        RexController.controller(forGateway: uuid)?.gatewayDidReconnect()
+
         #if targetEnvironment(macCatalyst)
         if let attachment = restoredLocalMultiplexerAttachment, attachment.isHerdrControl {
             startHerdrControlMode(sessionName: attachment.sessionName)
@@ -207,6 +212,7 @@ extension Ghostty.TerminalView {
     var terminalResponseReadQueue: DispatchQueue { readQueue }
     var terminalResponseTmuxGatewayOwnerKey: Int { tmuxGatewayOwnerKey }
     var terminalResponseHasTmuxController: Bool { tmuxController != nil }
+    func terminalResponseDidSendTypedInput(sentBefore: UInt64) { typedInputWasSent(sentBefore: sentBefore) }
 
     /// Only tssh has a surviving remote PTY, so only its terminals save the
     /// full restoration snapshot beside the scrollback.
@@ -236,6 +242,21 @@ extension Ghostty.TerminalView {
         #endif
     }
     var terminalHasTmuxController: Bool { tmuxController != nil }
+    var terminalCarriesRex: Bool { RexController.controller(forGateway: uuid) != nil }
+    var terminalGatewayWasWorking: Bool {
+        if let tmuxController { return tmuxController.answeredSinceReconnect }
+        return RexController.controller(forGateway: uuid)?.gatewayWasWorking == true
+    }
+    func terminalGatewayReconnectionChanged(_ state: ReconnectionManager.State) {
+        RexController.controller(forGateway: uuid)?.gatewayReconnectionChanged(state)
+        let clientSurvives = switch connectionConfig {
+        case .ssh, .kubernetes: false
+        default: true
+        }
+        tmuxController?.gatewayReconnectionChanged(
+            state, clientSurvives: clientSurvives,
+            mayStartTmux: connectionConfig.sshConfig?.runsCommandOnConnect == true)
+    }
     func terminalMakeHerdrPaneSession() -> TerminalSession? {
         if let binding = rexPaneBinding {
             return RexController.controller(forGateway: binding.gatewayUUID)?.makePaneSession(for: binding)
@@ -362,6 +383,8 @@ extension Ghostty.TerminalView {
     }
 
     func terminalWriteToGhostty(_ string: String) {
+        // Status text; in control mode it would corrupt the protocol stream.
+        guard tmuxController == nil, !isTmuxGatewaySurfaceActive else { return }
         writeToGhostty(string: string)
     }
 

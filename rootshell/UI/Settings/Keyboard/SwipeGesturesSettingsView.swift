@@ -48,7 +48,7 @@ struct SwipeGesturesSettingsView: View {
         ),
         .init(
             id: "panes",
-            title: String(localized: "Panes", comment: "Quick setup pair: zoom split panes one at a time"),
+            title: String(localized: "Panes", comment: "Quick setup pair: move the focus between split panes"),
             icon: "rectangle.split.2x1",
             left: .preset(.nextPane),
             right: .preset(.previousPane)
@@ -121,7 +121,7 @@ struct SwipeGesturesSettingsView: View {
         .toolbar {
             #if os(visionOS)
             ToolbarItem(placement: .cancellationAction) {
-                Button("Done") { dismiss() }
+                PanelBarButton.close("Done") { dismiss() }
             }
             #endif
             SettingsScreenPinMenu(groups: [.gestures])
@@ -244,6 +244,7 @@ struct SwipeGesturesSettingsView: View {
                     manager.setBinding(binding, for: direction, area: area)
                 }
             )
+            .settingsCloseItem()
         } label: {
             HStack(spacing: 12) {
                 SettingsIcon(systemName: direction == .left ? "arrow.left" : "arrow.right")
@@ -346,7 +347,12 @@ private struct SwipeBindingPickerView: View {
         } header: {
             Text("Panes")
         } footer: {
-            Text("Zooms each split pane in turn, then shows all panes again. On a tab with one pane, switches tabs instead. Includes tmux and herdr control mode panes.")
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Moves the focus from the current split pane to the next one as you swipe, with a small map of the tab’s panes. If a pane is zoomed, the next pane is zoomed instead. On a tab with one pane, switches tabs.")
+                #if !os(visionOS)
+                Text("Hold Shift on a hardware keyboard while swiping to switch tabs instead.")
+                #endif
+            }
         }
     }
 
@@ -553,7 +559,7 @@ private struct SwipeCustomSequenceEditor: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button("Save") {
+                PanelBarButton.confirm("Save") {
                     onSave(sequence)
                     dismiss()
                 }
@@ -623,6 +629,7 @@ private struct SwipeCustomSequenceEditor: View {
                         Spacer()
 
                         Button {
+                            guard sequence.indices.contains(index) else { return }
                             sequence.remove(at: index)
                         } label: {
                             Image(systemName: "xmark.circle.fill")

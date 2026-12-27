@@ -1,6 +1,45 @@
 import XCTest
 
 final class TerminalScrollbarAvailabilityTests: XCTestCase {
+    private func slide(from depth: CGFloat, velocity: CGFloat) -> TerminalScrollbarAvailabilityPolicy.AppKeyboardSlide {
+        .init(start: 0, initialFraction: depth / 300, releaseVelocity: velocity, height: 300, decelerationRate: 0.998)
+    }
+
+    func testAppKeyboardProjectsMomentumAcrossHalfwayPoint() {
+        XCTAssertFalse(slide(from: 60, velocity: 100).hiding)
+        XCTAssertTrue(slide(from: 60, velocity: 250).hiding)
+        XCTAssertTrue(slide(from: 160, velocity: 0).hiding)
+        XCTAssertFalse(slide(from: 200, velocity: -200).hiding)
+    }
+
+    func testAppKeyboardCoastContinuesAtReleaseSpeed() {
+        let slow = slide(from: 90, velocity: 200)
+        let fast = slide(from: 90, velocity: 800)
+        XCTAssertEqual(slow.sample(at: 0, reduceMotion: false).fraction, 0.3)
+        let first = slow.sample(at: 0.001, reduceMotion: false)
+        XCTAssertEqual((first.fraction - 0.3) * 300 / 0.001, 200, accuracy: 3)
+        XCTAssertLessThan(slow.sample(at: 0.12, reduceMotion: false).fraction,
+                          fast.sample(at: 0.12, reduceMotion: false).fraction)
+        XCTAssertFalse(slow.sample(at: 0.24, reduceMotion: false).finished)
+    }
+
+    func testAppKeyboardSettlesWithoutOvershooting() {
+        for velocity: CGFloat in [-4000, -300, 0, 300, 4000] {
+            let slide = slide(from: 180, velocity: velocity)
+            var previous: CGFloat = 0.6
+            for frame in 0...60 {
+                let sample = slide.sample(at: Double(frame) / 60, reduceMotion: false)
+                XCTAssertTrue((0...1).contains(sample.fraction))
+                XCTAssertTrue(slide.hiding ? sample.fraction >= previous : sample.fraction <= previous)
+                previous = sample.fraction
+            }
+            let reduced = slide.sample(at: 0, reduceMotion: true)
+            XCTAssertTrue(reduced.finished)
+            XCTAssertEqual(reduced.fraction, slide.hiding ? 1 : 0)
+            XCTAssertEqual(previous, reduced.fraction)
+        }
+    }
+
     func testIndicatorTracksKeyboardInBothDirections() {
         let depths: [CGFloat] = [0, 75.5, 300, 300, 120, 0]
         XCTAssertEqual(depths.map {
@@ -233,6 +272,69 @@ final class TerminalScrollbarAvailabilityTests: XCTestCase {
             XCTAssertEqual(edge(17, height: 360), original)
             XCTAssertFalse(resize.consume(length: 16, explicitNavigation: false))
         }
+    }
+
+    private typealias PinchAnchor = TerminalScrollbarAvailabilityPolicy.PinchAnchor
+    private typealias PinchReconciliation = TerminalScrollbarAvailabilityPolicy.PinchReconciliation
+
+    func testPinchUsesLiveRowWithHardwareKeyboardAndVisibleEdgeWithParkedKeyboard() {
+        // The native scroll offset can still refer to the previous font size.
+        XCTAssertEqual(PinchAnchor(keyboardParked: false, atScrollEdge: false, atLiveRow: true), .live)
+        XCTAssertEqual(PinchAnchor(keyboardParked: false, atScrollEdge: true, atLiveRow: false), .reading)
+        XCTAssertEqual(PinchAnchor(keyboardParked: true, atScrollEdge: true, atLiveRow: false), .parked)
+        XCTAssertEqual(PinchAnchor(keyboardParked: true, atScrollEdge: false, atLiveRow: false), .reading)
+    }
+
+    func testPinchWaitsForFinalReflowIncludingWidthOnlyChange() {
+        var check = PinchReconciliation()
+        let requested = (cols: 49, rows: 21)
+        for grid: (Int, Int)? in [nil, (99, 42), (49, 22), (50, 21)] {
+            XCTAssertEqual(check.next(requested: requested, applied: grid, interacting: false), .retry)
+        }
+        XCTAssertEqual(check.next(requested: requested, applied: requested, interacting: false), .synchronize)
+    }
+
+    func testParkedReaderDoesNotFollowWhenZoomOutClampsOffsetToBottom() {
+        for changed in [true, false] {
+            // First the smaller document clamps the old offset. Finger-up
+            // then delivers the same scrollbar sample at the physical edge.
+            XCTAssertFalse(TerminalScrollbarAvailabilityPolicy.followsParkedOutput(
+                previousTotal: changed ? 9000 : 8000, total: 8000, viewportChanged: changed,
+                resizingAtEdge: changed, wasAtEdge: true, pinchAnchor: .reading))
+            XCTAssertTrue(TerminalScrollbarAvailabilityPolicy.followsParkedOutput(
+                previousTotal: 8000, total: 8000, viewportChanged: changed,
+                resizingAtEdge: false, wasAtEdge: false, pinchAnchor: .parked))
+        }
+        XCTAssertFalse(TerminalScrollbarAvailabilityPolicy.followsParkedOutput(
+            previousTotal: 8000, total: 8000, viewportChanged: false,
+            resizingAtEdge: false, wasAtEdge: true, explicitNavigation: true, pinchAnchor: .parked))
+    }
+
+    func testPinchWaitsForStationaryFingerEvenAfterGridIsApplied() {
+        var check = PinchReconciliation()
+        let requested = (cols: 49, rows: 21)
+        for _ in 0..<100 {
+            XCTAssertEqual(check.next(requested: requested, applied: requested, interacting: true), .retry)
+        }
+        XCTAssertEqual(check.next(requested: requested, applied: requested, interacting: false), .synchronize)
+    }
+
+    func testPinchAbandonsPermanentlyUnavailableGrid() {
+        for grid: (Int, Int)? in [nil, (99, 42)] {
+            var check = PinchReconciliation()
+            let requested = (cols: 49, rows: 21)
+            for _ in 1..<32 {
+                XCTAssertEqual(check.next(requested: requested, applied: grid, interacting: false), .retry)
+            }
+            XCTAssertEqual(check.next(requested: requested, applied: grid, interacting: false), .abandon)
+        }
+    }
+
+    func testOnlyNavigationBindingsCancelPendingPinch() {
+        var navigation = TerminalScrollbarAvailabilityPolicy.Navigation()
+        XCTAssertFalse(navigation.begin(binding: "copy_to_clipboard", offset: 30, now: 1))
+        XCTAssertTrue(navigation.begin(binding: "scroll_page_up", offset: 30, now: 1))
+        XCTAssertTrue(navigation.begin(binding: "jump_to_prompt:-1", offset: 30, now: 1))
     }
 
     func testKeyboardGrowthKeepsReaderOneRowAboveParkedEdge() {

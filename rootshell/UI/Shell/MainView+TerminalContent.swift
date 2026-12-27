@@ -682,6 +682,8 @@ extension MainView {
         guard terminals.indices.contains(selectedTabIndex),
               let pane = terminals[selectedTabIndex].focusedPane,
               let window = pane.window else { return 0 }
+        // The terminal keeps its layout behind a sheet, but the keys are gone.
+        if KeyboardTracker.shared.isKeyboardHiddenByOverlay(in: window) { return 0 }
         func localFrame(_ frame: CGRect) -> CGRect {
             window.convert(frame, from: window.screen.coordinateSpace)
         }
@@ -701,7 +703,10 @@ extension MainView {
         let toolbarHeight = pane.reservedKeyboardToolbarHeightAtBottom
         let toolbar = CGRect(x: bounds.minX, y: bounds.maxY - toolbarHeight, width: bounds.width, height: toolbarHeight)
         let toolbarCover = TerminalKeyboardGeometry.overlapHeight(keyboard: toolbar, container: frame, requireFullWidth: false)
-        return max(keyboardCover, toolbarCover)
+        let cover = max(keyboardCover, toolbarCover)
+        // Keys sliding away with scrollback keep their frame, so take off what they uncover.
+        guard let slide = pane.asTerminal?.keyboardAccessoryController?.keyboardSlide, slide.reservedHeight > 0 else { return cover }
+        return cover * (1 - min(slide.exposedHeight / slide.reservedHeight, 1))
         #else
         return effectManager.keyboardOverlapHeight(in: frame)
         #endif
@@ -875,10 +880,10 @@ extension MainView {
         #endif
 
         var padding: CGFloat = 0
-        let hasOcean = terminalEffectsEnabled
+        let reservesOcean = terminalEffectsEnabled
             && effectManager.terminalBottomInsetFraction > 0
 
-        if hasOcean {
+        if reservesOcean {
             // The ocean is a fraction of the effect's height, which reaches
             // into the tab row for the Integrated tab.
             let fraction = effectManager.terminalBottomInsetFraction
@@ -913,10 +918,10 @@ extension MainView {
             padding = max(0, padding)
         } else {
             #if os(visionOS)
-            // visionOS needs safe area padding when ocean is off
+            // visionOS needs safe area padding when the ocean reserves nothing
             padding += containerSafeAreaBottom
             #endif
-            // Use reduced keyboard offset when no ocean (tighter spacing)
+            // Use reduced keyboard offset with no ocean space (tighter spacing)
             if keyboardOffset > 0 {
                 padding += keyboardOffset
             }
@@ -1092,10 +1097,9 @@ extension MainView {
             terminalEffectsEnabled: false
         )
         ZStack {
-            ForEach(Array(terminals.enumerated()), id: \.element.id) { index, tab in
+            ForEach(terminals) { tab in
                 TerminalTabSlotView(
                     tab: tab,
-                    index: index,
                     layer: layer,
                     width: stageWidth ?? width,
                     appTabSwipeState: appTabSwipeState,
@@ -1129,9 +1133,6 @@ extension MainView {
                             terminalEffectsEnabled: effectsEnabled
                         )
                     },
-                    onResize: { node, ratio in
-                        handleSplitResize(tabIndex: index, node: node, ratio: ratio)
-                    },
                     onMove: { source, destination, zone in
                         handlePaneMove(tabID: tab.id, source: source, destination: destination, zone: zone)
                     },
@@ -1139,7 +1140,8 @@ extension MainView {
                     onZoom: { pane in
                         guard tab.isSelectedInWindow else { return }
                         togglePaneZoom(of: pane)
-                    }
+                    },
+                    onFocusPane: { pane in focusSwipedPane(pane, in: tab) }
                 )
                 .equatable()
             }
@@ -1464,6 +1466,16 @@ extension MainView {
                     .opacity(tabExpose.isActive ? 0 : 1)
                 }
             }
+            #if !targetEnvironment(macCatalyst) && !os(visionOS)
+            .overlay(alignment: .bottom) {
+                KeyboardPinHintHost(tabsModel: tabsModel)
+                    .modifier(trailingPanelBottomClearance(geometry))
+                    .padding(railInsets)
+                    .opacity(tabExpose.isActive ? 0 : 1)
+                    .tint(sheetAccentColor)
+                    .optionalColorSchemeEnvironment(sheetColorSchemeForSheets)
+            }
+            #endif
 
             // The row ignores the keyboard; touch controls at a column's foot must clear it.
             fileManagerSidebarColumn(width: fileManagerWidth, totalWidth: geometry.size.width,
@@ -1756,7 +1768,7 @@ extension MainView {
         return min(clearance, max(0, columnBottom - obstructionTop))
     }
 
-    /// A trailing panel column's clearance, measured against the row it sits in.
+    /// Clearance for a panel column or tip at the row's foot, measured against that row.
     private func trailingPanelBottomClearance(_ row: GeometryProxy) -> DockedClearance {
         let columnBottom = row.frame(in: .global).maxY
         return DockedClearance { dockedSidebarBottomClearance(columnBottom: columnBottom) }
@@ -1871,7 +1883,6 @@ private struct TerminalTabSlotLayoutSignature: Equatable {
 /// `terminalBottomPadding` and `TerminalSplitTreeView.updateUIView` on all hidden tabs.
 private struct TerminalTabSlotView: View, Equatable {
     let tab: TabModel
-    let index: Int
     let layer: MainView.TerminalTabsLayer
     let width: CGFloat
     let appTabSwipeState: MainView.AppTabSwipeState?
@@ -1893,14 +1904,13 @@ private struct TerminalTabSlotView: View, Equatable {
     /// area changes nothing else when presenting starts or stops.
     let presentsExternally: Bool
     let computeBottomPadding: (CGFloat, Bool) -> CGFloat
-    let onResize: (SplitTree<SplitPaneView>.Node, Double) -> Void
     let onMove: (SplitPaneView, SplitPaneView, PaneDropZone) -> Void
     let tabMove: PaneTabMove
     let onZoom: (SplitPaneView) -> Void
+    let onFocusPane: (SplitPaneView) -> Bool
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.tab === rhs.tab
-            && lhs.index == rhs.index
             && lhs.layer == rhs.layer
             && lhs.width == rhs.width
             && lhs.appTabSwipeState == rhs.appTabSwipeState
@@ -1961,11 +1971,12 @@ private struct TerminalTabSlotView: View, Equatable {
                     PaneUnderlay(model: tab.paneUnderlay)
                 case .content:
                     TerminalSplitTreeView(
-                        tree: tab.splitTree,
-                        onResize: onResize,
+                        tree: tab.splitLayout,
+                        onResize: tab.resizeSplit,
                         onMove: onMove,
                         tabMove: tabMove,
                         onZoom: onZoom,
+                        onFocusPane: onFocusPane,
                         allowsPaneRearrangement: allowsPaneRearrangement,
                         isActive: isSelected,
                         focusedPane: tab.focusedPane,
@@ -1973,7 +1984,10 @@ private struct TerminalTabSlotView: View, Equatable {
                         routesFocusedProgressToIntegratedEdge: topTabStyle == .integrated
                             && showsHorizontalTabs,
                         progressBarPosition: horizontalTabPosition,
-                        integratedTabJoin: integratedTabsJoinCards && showsHorizontalTabs ? integratedTabJoin : nil,
+                        // Both cards are visible during a swipe. During a delayed
+                        // switch the displayed tab can differ from the selected one.
+                        integratedTabJoin: metrics.opacity > 0 && integratedTabsJoinCards && showsHorizontalTabs
+                            ? integratedTabJoin : nil,
                         tracksSwipe: appTabSwipeState.map { $0.sourceTabID == tab.id || $0.targetTabID == tab.id } ?? false,
                         paneUnderlay: tab.paneUnderlay,
                         integratedTabSurface: topTabStyle == .integrated && showsHorizontalTabs
@@ -2218,6 +2232,31 @@ private struct TerminalSearchOverlayHost: View {
         }
     }
 }
+
+#if !targetEnvironment(macCatalyst) && !os(visionOS)
+private struct KeyboardPinHintHost: View {
+    let tabsModel: TabsModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let terminal = overlayFocusedTerminal(in: tabsModel)
+        let shown = terminal?.state.showsKeyboardPinHint == true
+        ZStack {
+            if let terminal, shown {
+                KeyboardPinHint { terminal.state.showsKeyboardPinHint = false }
+                    .padding(12)
+                    // Leaving the pane ends the tip; it does not wait there.
+                    .onDisappear { terminal.state.showsKeyboardPinHint = false }
+                    .id(terminal.uuid)
+                    .transition(reduceMotion ? .opacity
+                        : .scale(scale: 0.9, anchor: .bottom).combined(with: .offset(y: 24)).combined(with: .opacity))
+            }
+        }
+        // Arrives as the keys finish leaving, and goes at once.
+        .animation(shown ? .spring(duration: 0.45, bounce: 0.25).delay(0.3) : .smooth(duration: 0.2), value: shown)
+    }
+}
+#endif
 
 private struct TerminalComposeOverlayHost: View {
     let tabsModel: TabsModel

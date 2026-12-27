@@ -192,7 +192,7 @@ struct CustomKeyEditorView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button("Save") {
+                PanelBarButton.confirm("Save") {
                     save()
                 }
                 .disabled(!canSave)
@@ -407,6 +407,7 @@ struct CustomKeyEditorView: View {
                         Spacer()
 
                         Button {
+                            guard sequence.indices.contains(index) else { return }
                             sequence.remove(at: index)
                         } label: {
                             Image(systemName: "xmark.circle.fill")
@@ -627,7 +628,7 @@ private struct SFSymbolPickerSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { dismiss() }
+                        PanelBarButton.close("Cancel") { dismiss() }
                     }
                 }
         }

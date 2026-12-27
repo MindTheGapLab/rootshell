@@ -54,6 +54,7 @@ enum SettingsSearchDestination: String, Hashable, CaseIterable {
     case localShell
     case ipGeolocation
     case sshKeys
+    case yubiKey
     case gpgKeys
     case savedPasswords
     case knownHosts
@@ -68,11 +69,19 @@ enum SettingsSearchDestination: String, Hashable, CaseIterable {
     case backgroundTunnels
     case roam
     case screenSharing
+    case screenSharingPointer
+    case screenSharingGestures
+    case screenSharingKeyboard
     case screenSharingDownloads
     case browser
     case uploads
     case sshTransport
     case multiplexers
+    case multiplexerTmux
+    case multiplexerZellij
+    case multiplexerHerdr
+    case multiplexerZmx
+    case multiplexerRex
     case codingAgents
     case taskDetection
     case pushNotifications
@@ -202,7 +211,7 @@ extension SettingsSearchDestination {
                  systemImage: "sidebar.left", keywords: ["switcher", "sidebar", "translucent", "title lines"])
         case .windowPanes:
             Meta(section: .appearance, title: String(localized: "Panes & Padding"), systemImage: "rectangle.split.2x1",
-                 keywords: ["split", "panes", "padding", "margins", "rounded", "border", "remote ports"])
+                 keywords: ["split", "panes", "padding", "margins", "rounded", "border"])
         case .windowDisplay:
             Meta(section: .appearance, title: String(localized: "Display"), systemImage: "sun.max",
                  keywords: ["full screen", "always on", "brightness", "hdr", "edr", "home indicator"])
@@ -222,7 +231,7 @@ extension SettingsSearchDestination {
                             "letter prediction", "typing accuracy", "touch accuracy", "detached", "floating",
                             "glass", "tint", "transparency", "system detached keyboard", "app window",
                             "keyboard style", "flat", "sculpted", "3d", "skeuomorphic", "steampunk",
-                            "phosphor", "crt", "retro", "beige box", "neon grid", "synthwave", "circuit board",
+                            "phosphor", "crt", "retro", "beige box", "neon grid", "neon brightness", "synthwave", "circuit board",
                             "key click", "click sound", "typing sound",
                             "separate state per tab", "shared keyboard", "sticky modifiers",
                             "layout", "keyboard layout", "language", "ukrainian", "cyrillic", "globe"])
@@ -298,6 +307,9 @@ extension SettingsSearchDestination {
         case .sshKeys:
             Meta(section: .connections, title: String(localized: "SSH Keys"), systemImage: "key",
                  keywords: ["public key", "private key", "agent"])
+        case .yubiKey:
+            Meta(section: .connections, title: String(localized: "YubiKey"), systemImage: "key.viewfinder",
+                 keywords: ["hardware key", "piv", "nfc", "smart card", "usb-c", "pin", "slot"])
         case .gpgKeys:
             Meta(section: .connections, title: String(localized: "GPG Keys"), systemImage: "lock.shield",
                  keywords: ["gpg", "pgp", "openpgp", "import", "signing", "git commit signing", "export"])
@@ -341,6 +353,15 @@ extension SettingsSearchDestination {
         case .screenSharing:
             Meta(section: .connections, title: String(localized: "Screen Sharing"), systemImage: "display.2",
                  keywords: ["vnc", "remote desktop", "clipboard", "panning", "pointer", "encryption", "tunnel"])
+        case .screenSharingPointer:
+            Meta(section: .connections, title: String(localized: "Screen Sharing Pointer"), systemImage: "cursorarrow.rays",
+                 keywords: ["pointer", "cursor", "mouse", "trackpad", "touch", "panning", "vnc", "kvm"])
+        case .screenSharingGestures:
+            Meta(section: .connections, title: String(localized: "Screen Sharing Gestures"), systemImage: "hand.draw",
+                 keywords: ["swipe", "hold", "mouse button", "right click", "middle click", "vnc", "kvm"])
+        case .screenSharingKeyboard:
+            Meta(section: .connections, title: String(localized: "Screen Sharing Keyboard"), systemImage: "keyboard",
+                 keywords: ["hardware keyboard", "shortcuts", "toolbar", "vnc", "kvm"])
         case .screenSharingDownloads:
             Meta(section: .connections, title: String(localized: "Screen Sharing Downloads"), systemImage: "arrow.down.circle",
                  keywords: ["downloads", "drag to download", "temporary files", "file transfer", "storage", "disk space",
@@ -359,7 +380,22 @@ extension SettingsSearchDestination {
                  keywords: ["ssh", "transport", "health", "probe", "post-quantum", "kex"])
         case .multiplexers:
             Meta(section: .connections, title: String(localized: "Multiplexers"), systemImage: "rectangle.split.2x1",
-                 keywords: ["session manager", "multiplexer", "tmux", "zellij"])
+                 keywords: ["session manager", "multiplexer", "tmux", "zellij", "herdr", "zmx", "rex", "rootplex"])
+        case .multiplexerTmux:
+            Meta(section: .connections, title: "tmux", systemImage: MultiplexerType.tmux.iconName,
+                 keywords: ["multiplexer", "discover sessions", "discovery", "session name", "attach"])
+        case .multiplexerZellij:
+            Meta(section: .connections, title: "zellij", systemImage: MultiplexerType.zellij.iconName,
+                 keywords: ["multiplexer", "discover sessions", "discovery"])
+        case .multiplexerHerdr:
+            Meta(section: .connections, title: "herdr", systemImage: MultiplexerType.herdr.iconName,
+                 keywords: ["multiplexer", "discover sessions", "discovery", "session name", "attach"])
+        case .multiplexerZmx:
+            Meta(section: .connections, title: "zmx", systemImage: MultiplexerType.zmx.iconName,
+                 keywords: ["multiplexer", "discover sessions", "discovery", "session name", "attach"])
+        case .multiplexerRex:
+            Meta(section: .connections, title: "rootplex & Rex", systemImage: "macwindow.on.rectangle",
+                 keywords: ["multiplexer", "discover sessions", "discovery"])
         case .codingAgents:
             Meta(section: .terminal, title: String(localized: "Coding Agents"), systemImage: "sparkles.rectangle.stack",
                  keywords: ["agent", "claude code", "codex", "copilot", "cursor", "opencode", "detect", "inbox", "attention", "badge"])
@@ -757,6 +793,9 @@ struct SettingsSearchEntry: Identifiable, Hashable {
                 keywords: ["split panes", "border", "border color", "focus"]),
             row("window-rounded-panes", String(localized: "Rounded Panes"), in: .windowPanes,
                 keywords: ["rounded", "corners", "cards", "gap", "split panes", "sidebar"]),
+            row("window-remote-ports", String(localized: "Show Remote Ports"), in: .windowPanes, icon: "globe",
+                keywords: ["remote ports", "port forwarding", "port fowarding", "listening ports", "tcp",
+                           "terminal", "globe", "overlay", "button", "icon", "bottom right"]),
             row("window-full-screen", String(localized: "Full Screen"), in: .windowDisplay,
                 keywords: ["status bar", "immersive"], available: isTouch),
             row("window-always-on", String(localized: "Always On Display"), in: .windowDisplay,
@@ -866,6 +905,8 @@ struct SettingsSearchEntry: Identifiable, Hashable {
                 keywords: ["toolbar", "hardware keyboard", "docked"], available: isTouch),
             row("keyboard-hide-in-scrollback", String(localized: "Hide Keyboard in Scrollback"), in: .terminal, icon: "keyboard.chevron.compact.down",
                 keywords: ["scrollback", "scroll", "slide", "dismiss", "keyboard", "toolbar"], available: isTouch),
+            row("keyboard-hide-in-full-screen-apps", String(localized: "Hide Keyboard in Full-Screen Apps"), in: .terminal, icon: "rectangle.expand.vertical",
+                keywords: ["swipe", "scroll", "resize", "grid", "keyboard", "vim", "tmux"], available: isTouch),
             row("keyboard-resize-grid-in-scrollback", String(localized: "Resize Grid with Keyboard"), in: .terminal, icon: "arrow.up.and.down.square",
                 keywords: ["scrollback", "rows", "resize", "grid", "keyboard"], available: isTouch),
             row("key-repeat-delay", String(localized: "Delay Until Repeat"), in: .keyRepeat, icon: "timer",
@@ -977,26 +1018,30 @@ struct SettingsSearchEntry: Identifiable, Hashable {
                 keywords: ["wifi", "ssid", "location permission"], available: !isCatalyst),
 
             // MARK: Multiplexers
-            row("mux-discover-tmux", String(localized: "Discover tmux Sessions"), in: .multiplexers,
-                keywords: ["tmux", "discovery"]),
-            row("mux-discover-zellij", String(localized: "Discover zellij Sessions"), in: .multiplexers,
-                keywords: ["zellij", "discovery"]),
-            row("mux-discover-herdr", String(localized: "Discover herdr Sessions"), in: .multiplexers,
-                keywords: ["herdr", "discovery"]),
-            row("mux-discover-zmx", String(localized: "Discover zmx Sessions"), in: .multiplexers,
-                keywords: ["zmx", "discovery"]),
-            row("mux-discover-local", String(localized: "Discover Local Sessions"), in: .multiplexers, icon: "desktopcomputer",
-                keywords: ["local", "discovery"], available: isCatalyst),
+            row("mux-auto-discovery", String(localized: "Automatic Discovery"), in: .multiplexers, icon: "network",
+                keywords: ["discover sessions", "ssh", "remote", "local"]),
             row("mux-sort-order", String(localized: "Sort Order"), in: .multiplexers, icon: "arrow.up.arrow.down",
                 keywords: ["sort", "sessions"]),
-            row("mux-show-tabs", String(localized: "Show Multiplexer Tabs"), in: .multiplexers, icon: "rectangle.grid.2x2",
+            row("mux-show-tabs", String(localized: "Show in Tab Exposé"), in: .multiplexers, icon: "rectangle.grid.2x2",
                 keywords: ["tab exposé", "multiplexer tabs"]),
-            row("mux-detach-banner", String(localized: "Show Detach Banner"), in: .multiplexers, icon: "eject.circle",
+            row("mux-detach-banner", String(localized: "Detach Banner"), in: .multiplexers, icon: "eject.circle",
                 keywords: ["detach", "banner", "reconnect", "notification"]),
-            row("mux-auto-hide-gateway", String(localized: "Auto-hide Gateway on Attach"), in: .multiplexers, icon: "eye.slash",
+            row("mux-auto-start-tmux", String(localized: "Auto-Start"), in: .multiplexerTmux, icon: "play.rectangle",
+                keywords: ["custom command", "session name", "attach"]),
+            row("mux-auto-start-herdr", String(localized: "Auto-Start"), in: .multiplexerHerdr, icon: "play.rectangle",
+                keywords: ["custom command", "session name", "attach"]),
+            row("mux-auto-start-zmx", String(localized: "Auto-Start"), in: .multiplexerZmx, icon: "play.rectangle",
+                keywords: ["custom command", "session name", "attach"]),
+            row("mux-auto-hide-gateway", String(localized: "Auto-hide Gateway"), in: .multiplexerTmux, icon: "eye.slash",
                 keywords: ["control mode", "gateway", "attach"]),
-            row("mux-auto-start", String(localized: "Auto-Start Command"), in: .multiplexers, icon: "play.rectangle",
-                keywords: ["tmux", "herdr", "zmx", "auto start", "attach"]),
+            row("mux-auto-hide-gateway-herdr", String(localized: "Auto-hide Gateway"), in: .multiplexerHerdr, icon: "eye.slash",
+                keywords: ["control mode", "gateway", "attach"]),
+            row("mux-auto-hide-rex-server", String(localized: "Auto-hide Server Tab"), in: .multiplexerRex, icon: "eye.slash",
+                keywords: ["server", "status", "gateway"]),
+            row("mux-rex-remote-control", String(localized: "Remote Control"), in: .multiplexerRex, icon: "dot.radiowaves.left.and.right",
+                keywords: ["server", "programs", "trust"]),
+            row("mux-rex-minimized", String(localized: "Minimized Panes"), in: .multiplexerRex, icon: "rectangle.bottomhalf.inset.filled",
+                keywords: ["corner", "minimize", "floating"]),
             row("mux-tips", String(localized: "Multiplexer Tips"), in: .multiplexers, icon: "questionmark.circle",
                 keywords: ["guide", "tips", "help"]),
 
@@ -1031,8 +1076,6 @@ struct SettingsSearchEntry: Identifiable, Hashable {
                 keywords: ["notification detail", "prompt", "command notifications"]),
 
             // MARK: SSH Keys
-            row("ssh-yubikey", String(localized: "YubiKey"), in: .sshKeys, icon: "key.viewfinder",
-                keywords: ["hardware key", "piv", "nfc", "smart card", "usb-c"]),
             row("ssh-generate-key", String(localized: "Generate New Key"), in: .sshKeys, icon: "wand.and.stars",
                 keywords: ["ed25519", "rsa", "ecdsa", "generate", "secure enclave"]),
             row("ssh-import-key", String(localized: "Import Existing Key"), in: .sshKeys, icon: "square.and.arrow.down",
@@ -1112,41 +1155,45 @@ struct SettingsSearchEntry: Identifiable, Hashable {
                 keywords: ["guide", "tsshd", "mptcp", "hole punch", "server setup"]),
 
             // MARK: Screen Sharing
-            row("screen-sharing-pip", String(localized: "Automatically Enter Picture in Picture"), in: .screenSharing, icon: "pip.enter",
+            row("screen-sharing-pip", String(localized: "Automatic Picture in Picture"), in: .screenSharing, icon: "pip.enter",
                 keywords: ["pip", "vnc", "floating window", "background", "remote screen"],
                 available: VNCPictureInPicture.isSupported),
-            row("screen-sharing-ctrl-opt", String(localized: "Control+Option as Command"), in: .screenSharing, icon: "keyboard",
+            row("screen-sharing-ctrl-opt", String(localized: "Control+Option as Command"), in: .screenSharingKeyboard, icon: "keyboard",
                 keywords: ["hardware keyboard", "command key", "vnc", "mac"]),
-            row("screen-sharing-reserved", String(localized: "Route Reserved Shortcuts to Remote Computer"), in: .screenSharing, icon: "keyboard.badge.ellipsis",
+            row("screen-sharing-reserved", String(localized: "Route Reserved Shortcuts to Remote Computer"), in: .screenSharingKeyboard, icon: "keyboard.badge.ellipsis",
                 keywords: ["reserved shortcuts", "keyboard", "vnc"]),
-            row("screen-sharing-floating-toolbar", String(localized: "Floating Keyboard Toolbar"), in: .screenSharing, icon: "rectangle.bottomthird.inset.filled",
+            row("screen-sharing-floating-toolbar", String(localized: "Floating Keyboard Toolbar"), in: .screenSharingKeyboard, icon: "rectangle.bottomthird.inset.filled",
                 keywords: ["toolbar", "floating", "docked", "glass", "keys", "drag", "keyboard", "remote screen"],
                 available: !isCatalyst && !isVisionOS),
-            row("screen-sharing-clipboard", String(localized: "Default Clipboard Sync"), in: .screenSharing, icon: "arrow.triangle.2.circlepath",
-                keywords: ["shared clipboard", "copy", "paste", "auto", "secure", "always on", "off"]),
-            row("screen-sharing-panning", String(localized: "Screen Panning"), in: .screenSharing, icon: "cursorarrow.motionlines",
+            row("screen-sharing-clipboard", String(localized: "Shared Clipboard"), in: .screenSharing, icon: "doc.on.clipboard",
+                keywords: ["default clipboard sync", "copy", "paste", "auto", "secure", "always on", "off"]),
+            row("screen-sharing-panning", String(localized: "Screen Panning"), in: .screenSharingPointer, icon: "cursorarrow.motionlines",
                 keywords: ["pointer", "edge", "continuous", "pan", "viewport",
                            "default mode", "when pointer reaches edge", "continuously with pointer"]),
-            row("screen-sharing-pointer-mode", String(localized: "Default Pointer Mode"), in: .screenSharing, icon: "cursorarrow.rays",
+            row("screen-sharing-pointer-mode", String(localized: "Default Pointer Mode"), in: .screenSharingPointer, icon: "cursorarrow.rays",
                 keywords: ["pointer", "trackpad", "touch", "cursor", "relative", "absolute",
                            "default mode", "mouse"]),
-            row("screen-sharing-pointer-speed", String(localized: "Pointer Speed"), in: .screenSharing, icon: "speedometer",
+            row("screen-sharing-pointer-speed", String(localized: "Pointer Speed"), in: .screenSharingPointer, icon: "speedometer",
                 keywords: ["pointer", "trackpad", "speed", "sensitivity", "acceleration", "cursor"]),
-            row("screen-sharing-hold-delay", String(localized: "Hold Delay"), in: .screenSharing, icon: "hand.tap",
+            row("screen-sharing-hold-delay", String(localized: "Hold Delay"), in: .screenSharingGestures, icon: "hand.tap",
                 keywords: ["touch", "hold", "drag", "delay", "long press", "mouse button", "timing"]),
-            row("screen-sharing-held-button", String(localized: "Show Held Button"), in: .screenSharing, icon: "computermouse",
+            row("screen-sharing-held-button", String(localized: "Show Held Button"), in: .screenSharingGestures, icon: "computermouse",
                 keywords: ["right drag", "middle drag", "middle click", "mouse button", "indicator", "two-finger", "three-finger"]),
-            row("screen-sharing-swipes", String(localized: "Three-Finger Swipes"), in: .screenSharing, icon: "hand.draw",
+            row("screen-sharing-swipes", String(localized: "Three-Finger Swipes"), in: .screenSharingGestures, icon: "hand.draw",
                 keywords: ["swipe", "mission control", "application windows", "spaces", "gesture", "three-finger"]),
-            row("screen-sharing-four-finger-navigation", String(localized: "Four-Finger Tab and Pane Swipes"), in: .screenSharing, icon: "hand.raised.fingers.spread",
+            row("screen-sharing-four-finger-navigation", String(localized: "Four-Finger Tab and Pane Swipes"), in: .screenSharingGestures, icon: "hand.raised.fingers.spread",
                 keywords: ["swipe", "tab", "pane", "next pane", "previous pane", "gesture", "four-finger", "three-finger"],
                 available: !isCatalyst && !isVisionOS),
-            row("screen-sharing-cursor-rendering", String(localized: "Cursor Rendering"), in: .screenSharing, icon: "cursorarrow",
+            row("screen-sharing-cursor-rendering", String(localized: "Cursor Rendering"), in: .screenSharingPointer, icon: "cursorarrow",
                 keywords: ["cursor", "pointer", "remote", "local",
                            "server rendered", "draw", "mouse"]),
-            row("screen-sharing-cursor-size", String(localized: "Cursor Size"), in: .screenSharing, icon: "arrow.up.left.and.arrow.down.right",
+            row("screen-sharing-cursor-size", String(localized: "Cursor Size"), in: .screenSharingPointer, icon: "arrow.up.left.and.arrow.down.right",
                 keywords: ["cursor", "pointer", "size", "small", "medium", "large",
                            "bigger", "trackpad"]),
+            row("screen-sharing-kvm-cursor", String(localized: "KVM Local Cursor"), in: .screenSharingPointer, icon: "smallcircle.filled.circle",
+                keywords: ["kvm", "cursor", "pointer", "dot"]),
+            row("screen-sharing-last-screen", String(localized: "Remember Last Screen"), in: .screenSharing, icon: "photo.on.rectangle",
+                keywords: ["snapshot", "thumbnail", "picture", "reconnect", "privacy", "vnc", "kvm"]),
 
             // MARK: Uploads
             row("uploads-confirm", String(localized: "Ask Before Uploading"), in: .uploads, icon: "questionmark.bubble",
@@ -1162,17 +1209,17 @@ struct SettingsSearchEntry: Identifiable, Hashable {
 
             // MARK: AI Configuration
             row("ai-openai", String(localized: "OpenAI"), in: .aiConfiguration,
-                keywords: ["api key", "chatgpt", "sign in", "codex", "gpt", "temperature", "models", "reasoning"]),
+                keywords: ["api key", "chatgpt", "sign in", "codex", "gpt", "models", "reasoning"]),
             row("ai-anthropic", String(localized: "Anthropic"), in: .aiConfiguration,
-                keywords: ["api key", "claude", "temperature", "models"]),
+                keywords: ["api key", "claude", "models"]),
             row("ai-bedrock", String(localized: "AWS Bedrock"), in: .aiConfiguration,
-                keywords: ["aws", "account", "region", "temperature", "models"]),
+                keywords: ["aws", "account", "region", "models"]),
             row("ai-gemini", String(localized: "Google Gemini"), in: .aiConfiguration,
                 keywords: ["google", "gemini", "api key", "temperature", "models"]),
             row("ai-openrouter", String(localized: "OpenRouter"), in: .aiConfiguration,
-                keywords: ["api key", "models", "free models", "provider", "tier"]),
+                keywords: ["api key", "temperature", "models", "free models", "provider", "tier"]),
             row("ai-custom-providers", String(localized: "Custom AI Providers"), in: .aiConfiguration, icon: "plus",
-                keywords: ["custom provider", "ollama", "openai-compatible", "endpoint", "local model", "add model"]),
+                keywords: ["custom provider", "ollama", "openai-compatible", "endpoint", "local model", "add model", "temperature"]),
             row("ai-web-search", String(localized: "Enable Web Search"), in: .aiConfiguration, icon: "magnifyingglass",
                 keywords: ["web search", "default engine", "search engine"]),
             row("ai-commit-messages", String(localized: "AI Commit Messages"), in: .aiConfiguration,
@@ -1291,9 +1338,9 @@ struct SettingsSearchEntry: Identifiable, Hashable {
             row("updates-automatic", String(localized: "Automatic Updates"), in: .softwareUpdates, icon: "arrow.down.app",
                 keywords: ["automatically check for updates", "download and install", "notify me", "install on quit"]),
             row("updates-interval", String(localized: "Check Interval"), in: .softwareUpdates, icon: "calendar.badge.clock",
-                keywords: ["schedule", "frequency", "hourly", "daily", "weekly"]),
+                keywords: ["schedule", "frequency", "hourly", "daily", "weekly", "next check"]),
             row("updates-check-now", String(localized: "Check for Updates…"), in: .softwareUpdates, icon: "arrow.clockwise.circle",
-                keywords: ["check now", "review update", "try again"]),
+                keywords: ["check now", "review update", "download update", "install and relaunch", "approval", "try again"]),
         ]
     }
 }
@@ -1421,6 +1468,8 @@ func settingsSearchDestinationView(for destination: SettingsSearchDestination) -
         GeoProviderSettingsView()
     case .sshKeys:
         SSHKeyManagementView()
+    case .yubiKey:
+        YubiKeyManagementView()
     case .gpgKeys:
         GPGKeyManagementView()
     case .savedPasswords:
@@ -1457,6 +1506,12 @@ func settingsSearchDestinationView(for destination: SettingsSearchDestination) -
         RoamSettingsView()
     case .screenSharing:
         ScreenSharingSettingsView()
+    case .screenSharingPointer:
+        ScreenSharingPointerSettingsView()
+    case .screenSharingGestures:
+        ScreenSharingGestureSettingsView()
+    case .screenSharingKeyboard:
+        ScreenSharingKeyboardSettingsView()
     case .screenSharingDownloads:
         ScreenSharingDownloadsView()
     case .browser:
@@ -1467,6 +1522,16 @@ func settingsSearchDestinationView(for destination: SettingsSearchDestination) -
         SSHTransportSettingsView()
     case .multiplexers:
         MultiplexerSettingsView()
+    case .multiplexerTmux:
+        MultiplexerDetailSettingsView(page: .tmux)
+    case .multiplexerZellij:
+        MultiplexerDetailSettingsView(page: .zellij)
+    case .multiplexerHerdr:
+        MultiplexerDetailSettingsView(page: .herdr)
+    case .multiplexerZmx:
+        MultiplexerDetailSettingsView(page: .zmx)
+    case .multiplexerRex:
+        MultiplexerDetailSettingsView(page: .rex)
     case .codingAgents:
         CodingAgentSettingsView()
     case .taskDetection:

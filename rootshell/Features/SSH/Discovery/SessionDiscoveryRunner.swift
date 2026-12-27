@@ -27,7 +27,7 @@ enum SessionDiscoveryCommand {
     /// Builds a single shell command that discovers tmux, zellij, herdr, and zmx sessions.
     /// Each section is wrapped in nonce-tagged markers so captured terminal content
     /// (which may contain marker strings if this source code is visible) cannot collide.
-    /// Uses a single SSH exec channel for efficiency.
+    /// Saved Rex hosts get separate probes only when local candidates exist.
     static func command(
         skipTmuxSessions: Bool,
         skipZellijSessions: Bool,
@@ -255,38 +255,22 @@ extension SessionDiscoveryRunner {
             throw TmuxDiscoveryError.notConnected
         }
 
-        let (command, nonce) = SessionDiscoveryCommand.command(
+        return try await execute(
+            run: { command, timeout in
+                let result = try await HelperConnection.shared.executeCommand(
+                    command: command, workingDirectory: workingDirectory,
+                    timeout: timeout, maxOutputBytes: Self.maxDiscoveryResponseBytes
+                )
+                if result.timedOut { throw TmuxDiscoveryError.timeout }
+                if result.truncated { throw DiscoveryOutputTooLarge() }
+                return result.output
+            },
             skipTmuxSessions: skipTmuxSessions,
             skipZellijSessions: skipZellijSessions,
             skipHerdrSessions: skipHerdrSessions,
             skipZmxSessions: skipZmxSessions,
             discoverTmuxBindings: discoverTmuxBindings,
             discoverZellijBindings: discoverZellijBindings
-        )
-
-        let result = try await HelperConnection.shared.executeCommand(
-            command: command,
-            workingDirectory: workingDirectory,
-            timeout: 7,
-            // The same bound the SSH path applies; a local host's captures are
-            // no smaller, and the parser tolerates a truncated reply.
-            maxOutputBytes: Self.maxDiscoveryResponseBytes
-        )
-
-        if result.timedOut {
-            throw TmuxDiscoveryError.timeout
-        }
-
-        let output = result.output
-        return SessionDiscoveryParser.parse(
-            output: output,
-            skipTmuxSessions: skipTmuxSessions,
-            skipZellijSessions: skipZellijSessions,
-            skipHerdrSessions: skipHerdrSessions,
-            skipZmxSessions: skipZmxSessions,
-            discoverTmuxBindings: discoverTmuxBindings,
-            discoverZellijBindings: discoverZellijBindings,
-            nonce: nonce
         )
     }
 }
@@ -311,7 +295,8 @@ enum SessionDiscoveryParser {
         skipZmxSessions: Bool,
         discoverTmuxBindings: Bool,
         discoverZellijBindings: Bool,
-        nonce: String
+        nonce: String,
+        rexSessions: [RexSessionInfo]
     ) -> SessionDiscoveryResult {
         var tmuxSessions: [TmuxSessionInfo] = []
         var zellijSessions: [ZellijSessionInfo] = []
@@ -321,9 +306,7 @@ enum SessionDiscoveryParser {
 
         // Extract and parse tmux section
         if (!skipTmuxSessions || discoverTmuxBindings),
-           let tmuxStart = output.range(of: "::TMUX_START_\(nonce)::"),
-           let tmuxEnd = output.range(of: "::TMUX_END_\(nonce)::") {
-            let tmuxOutput = String(output[tmuxStart.upperBound..<tmuxEnd.lowerBound])
+           let tmuxOutput = section("TMUX", in: output, nonce: nonce) {
             if !skipTmuxSessions {
                 tmuxSessions = TmuxDiscoveryParser.parse(output: tmuxOutput)
             }
@@ -334,9 +317,7 @@ enum SessionDiscoveryParser {
 
         // Extract and parse zellij section
         if (!skipZellijSessions || discoverZellijBindings),
-           let zellijStart = output.range(of: "::ZELLIJ_START_\(nonce)::"),
-           let zellijEnd = output.range(of: "::ZELLIJ_END_\(nonce)::") {
-            let zellijOutput = String(output[zellijStart.upperBound..<zellijEnd.lowerBound])
+           let zellijOutput = section("ZELLIJ", in: output, nonce: nonce) {
             if !skipZellijSessions {
                 zellijSessions = ZellijDiscoveryParser.parse(output: zellijOutput)
             }
@@ -347,27 +328,20 @@ enum SessionDiscoveryParser {
 
         // Extract and parse herdr section
         if !skipHerdrSessions,
-           let herdrStart = output.range(of: "::HERDR_START_\(nonce)::"),
-           let herdrEnd = output.range(of: "::HERDR_END_\(nonce)::") {
-            let herdrOutput = String(output[herdrStart.upperBound..<herdrEnd.lowerBound])
+           let herdrOutput = section("HERDR", in: output, nonce: nonce) {
             herdrSessions = HerdrDiscoveryParser.parse(output: herdrOutput)
         }
 
         // Extract and parse zmx section
         if !skipZmxSessions,
-           let zmxStart = output.range(of: "::ZMX_START_\(nonce)::"),
-           let zmxEnd = output.range(of: "::ZMX_END_\(nonce)::") {
-            let zmxOutput = String(output[zmxStart.upperBound..<zmxEnd.lowerBound])
+           let zmxOutput = section("ZMX", in: output, nonce: nonce) {
             zmxSessions = ZmxDiscoveryParser.parse(output: zmxOutput)
         }
 
         var herdrCoreInstalled = false
-        if let start = output.range(of: "::HC_START_\(nonce)::"),
-           let end = output.range(of: "::HC_END_\(nonce)::"), start.upperBound <= end.lowerBound {
-            herdrCoreInstalled = output[start.upperBound..<end.lowerBound].contains("::HC:INSTALLED::")
+        if let hcOutput = section("HC", in: output, nonce: nonce) {
+            herdrCoreInstalled = hcOutput.contains("::HC:INSTALLED::")
         }
-
-        let rexSessions = RexDiscoveryParser.parse(output: output, nonce: nonce)
 
         return merge(
             tmux: tmuxSessions,
@@ -378,6 +352,13 @@ enum SessionDiscoveryParser {
             rex: rexSessions,
             swipeBindings: swipeBindings
         )
+    }
+
+    /// Text between a section's START and the first END after it; a stray earlier END would trap the slice.
+    private static func section(_ name: String, in output: String, nonce: String) -> String? {
+        guard let start = output.range(of: "::\(name)_START_\(nonce)::"),
+              let end = output.range(of: "::\(name)_END_\(nonce)::", range: start.upperBound..<output.endIndex) else { return nil }
+        return String(output[start.upperBound..<end.lowerBound])
     }
 
     private static func merge(
@@ -517,7 +498,7 @@ enum SessionDiscoveryRunner {
         discoverZellijBindings: Bool = true
     ) async throws -> SessionDiscoveryResult {
         try await execute(
-            run: { command in try await runOverExecChannel(command, on: session) },
+            run: { command, timeout in try await runOverExecChannel(command, on: session, timeout: timeout) },
             skipTmuxSessions: skipTmuxSessions,
             skipZellijSessions: skipZellijSessions,
             skipHerdrSessions: skipHerdrSessions,
@@ -531,7 +512,7 @@ enum SessionDiscoveryRunner {
     /// bounded by the cap and every exit (overflow, timeout, cancel) closes the
     /// channel and its remote session. The open and the reads run inside the
     /// race: neither observes cancellation, so the deadline must not wait on them.
-    private static func runOverExecChannel(_ command: String, on session: TrzszSession) async throws -> String {
+    private static func runOverExecChannel(_ command: String, on session: TrzszSession, timeout: TimeInterval = 7) async throws -> String {
         let cap = maxDiscoveryResponseBytes
         let race = ProbeRace()
         let channel = DiscoveryExecChannel()
@@ -556,7 +537,7 @@ enum SessionDiscoveryRunner {
             }
         }
         let timer = Task.detached {
-            guard (try? await Task.sleep(for: .seconds(7))) != nil else { return }
+            guard (try? await Task.sleep(for: .seconds(timeout))) != nil else { return }
             await race.finish(.failure(TmuxDiscoveryError.timeout))
         }
         defer {
@@ -623,14 +604,12 @@ enum SessionDiscoveryRunner {
     private static let maxDiscoveryResponseBytes = 256 * 1024
 
     /// Runs one discovery command and returns its output.
-    private typealias CommandRunner = (String) async throws -> String
-
-    nonisolated private struct DiscoveryOutputTooLarge: Error {}
+    private typealias CommandRunner = RexSavedHostDiscovery.CommandRunner
 
     /// Runs commands on a Citadel client, which aborts the exec past the cap.
     private static func citadelRunner(_ client: SSHClient) -> CommandRunner {
         let cap = maxDiscoveryResponseBytes
-        return { command in
+        return { command, timeout in
             do {
                 return try await withThrowingTaskGroup(of: String.self) { group in
                     group.addTask { @Sendable in
@@ -642,7 +621,7 @@ enum SessionDiscoveryRunner {
                         return String(decoding: data, as: UTF8.self)
                     }
                     group.addTask { @Sendable in
-                        try await Task.sleep(for: .seconds(7))
+                        try await Task.sleep(for: .seconds(timeout))
                         throw TmuxDiscoveryError.timeout
                     }
                     let result = try await group.next()!
@@ -660,7 +639,7 @@ enum SessionDiscoveryRunner {
     /// preserved across retries; only the heavy parts (capture-pane/dump-screen
     /// loops and binding discovery) are dropped on overflow.
     private static func execute(
-        run: CommandRunner,
+        run: @escaping CommandRunner,
         skipTmuxSessions: Bool,
         skipZellijSessions: Bool,
         skipHerdrSessions: Bool,
@@ -711,7 +690,7 @@ enum SessionDiscoveryRunner {
 
     /// Execute a single combined discovery command.
     private static func runDiscovery(
-        run: CommandRunner,
+        run: @escaping CommandRunner,
         skipTmuxSessions: Bool,
         skipZellijSessions: Bool,
         skipHerdrSessions: Bool,
@@ -730,7 +709,13 @@ enum SessionDiscoveryRunner {
             skipCaptures: skipCaptures
         )
 
-        let output = try await run(command)
+        let output = try await run(command, 7)
+        let defaults = RexDiscoveryParser.parse(output: output, nonce: nonce)
+        let saved = await RexSavedHostDiscovery.discover(
+            output: output, nonce: nonce, defaults: defaults, skipCaptures: skipCaptures,
+            limit: maxDiscoveryResponseBytes, run: run
+        )
+        try Task.checkCancellation()
 
         return SessionDiscoveryParser.parse(
             output: output,
@@ -740,7 +725,8 @@ enum SessionDiscoveryRunner {
             skipZmxSessions: skipZmxSessions,
             discoverTmuxBindings: discoverTmuxBindings,
             discoverZellijBindings: discoverZellijBindings,
-            nonce: nonce
+            nonce: nonce,
+            rexSessions: defaults + saved
         )
     }
 }
@@ -753,7 +739,7 @@ extension SessionDiscoveryRunner {
     /// another shell; nil on any failure.
     static func loginShell(using session: CitadelSSHSession) async -> String? {
         guard let client = session.client else { return nil }
-        return parseLoginShell(try? await citadelRunner(client)(loginShellCommand))
+        return parseLoginShell(try? await citadelRunner(client)(loginShellCommand, 7))
     }
 
     static func loginShell(using session: TrzszSession) async -> String? {

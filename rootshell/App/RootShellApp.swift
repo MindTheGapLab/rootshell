@@ -55,6 +55,9 @@ struct RootShellApp: App {
             isScrolling: { TerminalScrollActivity.isActive },
             makeTextTracker: { TextRegionTracker() }
         )
+        #if !CHINA_BUILD
+        SolarWeatherBridge.install()
+        #endif
 
         let appInit = LaunchSignposts.begin("launch.appInit")
         defer { LaunchSignposts.end("launch.appInit", appInit) }
@@ -167,6 +170,11 @@ struct RootShellApp: App {
                     // maintenance on every platform. The gate has a one-second
                     // fallback for launches without a successful terminal session.
                     await LaunchMaintenanceGate.shared.wait()
+
+                    #if canImport(DeclaredAgeRange) && APPSTORE && !CHINA_BUILD
+                    // Own task: a system sheet must not hold up the work below.
+                    Task { await AgeSignalRequester.requestIfRequired() }
+                    #endif
 
                     // Check current authorization status without requesting
                     await NotificationManager.shared.updateAuthorizationStatus()

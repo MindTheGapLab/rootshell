@@ -149,6 +149,8 @@ struct ProfileEditorSheet: View {
     @State private var username: String = ""
     @State private var authMethod: AuthMethodType = .key
     @State private var selectedKeyID: UUID?
+    // A synced primary key may resolve to a different UUID on this device.
+    @State private var loadedKeyID: UUID?
     @State private var savedPasswordKey: String?
     @State private var isChangingPassword: Bool = false  // true when editing existing password
     @State private var newPassword: String = ""
@@ -1132,25 +1134,7 @@ struct ProfileEditorSheet: View {
 
                     if !agentForwardAllKeys {
                         ForEach(keys) { key in
-                            Button(action: {
-                                if agentSelectedKeyIDs.contains(key.id) {
-                                    agentSelectedKeyIDs.remove(key.id)
-                                } else {
-                                    agentSelectedKeyIDs.insert(key.id)
-                                }
-                            }) {
-                                HStack {
-                                    Image(systemName: agentSelectedKeyIDs.contains(key.id) ? "checkmark.circle.fill" : "circle")
-                                        .foregroundColor(agentSelectedKeyIDs.contains(key.id) ? profileAccent : .secondary)
-                                    Text(key.name)
-                                    Spacer()
-                                    Text(key.badgeLabel)
-                                        .font(.caption)
-                                        .foregroundColor(.secondary)
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
+                            KeySelectionRow(key: key, selection: $agentSelectedKeyIDs, accent: profileAccent)
                             .themedRow()
                         }
                     }
@@ -1233,23 +1217,11 @@ struct ProfileEditorSheet: View {
 
                     if !gpgForwardAllKeys {
                         ForEach(gpgEligibleSSHKeys) { key in
-                            gpgPickerRow(
-                                id: key.id,
-                                name: key.name,
-                                fingerprint: key.colonFormattedFingerprint,
-                                badge: "SSH",
-                                badgeColor: .blue
-                            )
+                            KeySelectionRow(key: key, selection: $gpgSelectedKeyIDs, accent: profileAccent)
                             .themedRow()
                         }
                         ForEach(gpgKeys) { key in
-                            gpgPickerRow(
-                                id: key.id,
-                                name: key.name,
-                                fingerprint: key.shortPrimaryFingerprint,
-                                badge: "GPG",
-                                badgeColor: .purple
-                            )
+                            KeySelectionRow(gpgKey: key, selection: $gpgSelectedKeyIDs, accent: profileAccent)
                             .themedRow()
                         }
                     }
@@ -1269,46 +1241,6 @@ struct ProfileEditorSheet: View {
         } footer: {
             Text("Programs on the server can ask for a password with `rootshell-askpass`. Each request opens a sheet you can fill from your password manager.")
         }
-    }
-
-    /// Shared row renderer for the GPG forwarding key picker —
-    /// same shape used by SSHConnectionView. Badge differentiates
-    /// SSH keys (promoted via cached keygrip) from imported GPG keys.
-    private func gpgPickerRow(
-        id: UUID,
-        name: String,
-        fingerprint: String,
-        badge: String,
-        badgeColor: Color
-    ) -> some View {
-        Button {
-            if gpgSelectedKeyIDs.contains(id) {
-                gpgSelectedKeyIDs.remove(id)
-            } else {
-                gpgSelectedKeyIDs.insert(id)
-            }
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: gpgSelectedKeyIDs.contains(id) ? "checkmark.circle.fill" : "circle")
-                    .foregroundColor(gpgSelectedKeyIDs.contains(id) ? profileAccent : .secondary)
-                Text(name)
-                Text(badge)
-                    .font(.caption2.bold())
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(badgeColor.opacity(0.18))
-                    .foregroundColor(badgeColor)
-                    .clipShape(Capsule())
-                Spacer()
-                Text(fingerprint)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: - Port Forwarding Section
@@ -2047,6 +1979,7 @@ struct ProfileEditorSheet: View {
                 } else {
                     selectedKeyID = keyID  // Keep original — picker will show "missing" warning
                 }
+                loadedKeyID = selectedKeyID
             case .none:
                 authMethod = .none  // Tailscale/WireGuard pre-authenticated
             case .keyboardInteractive:
@@ -2313,15 +2246,12 @@ struct ProfileEditorSheet: View {
         // Build port forward config
         let portForwardConfig = PortForwardConfig(forwards: portForwards)
 
-        let sshConfig = SSHConfig(
+        var finalConfig = SSHConfig(
             host: targetHost,
             port: portNum,
             username: targetUsername,
             password: "",  // Never store passwords
-            cachedIP: nil,
             jumpHost: jumpChain.first,
-            hssShorthand: nil,
-            cloudInstanceLabel: nil,
             agentConfig: agentConfig,
             portForwardConfig: portForwardConfig,
             tmuxAutoEnable: enableTmux,
@@ -2330,10 +2260,25 @@ struct ProfileEditorSheet: View {
             launchCommandMode: launchCommandMode
         )
 
-        // Update auth method after init
-        var finalConfig = sshConfig
         finalConfig.jumpChain = jumpChain
         finalConfig.authMethod = sshAuthMethod
+
+        // The form doesn't expose these fields. Keep host metadata separate
+        // from the login shorthand and the keys offered to that account.
+        if let source = (existingProfile ?? duplicateSource)?.sshConfig, source.host == targetHost {
+            // A different route can resolve the same hostname elsewhere and
+            // must not reuse the old route's HSS history entry.
+            let sameRoute = source.hasSameJumpRoute(as: finalConfig)
+            finalConfig.cachedIP = sameRoute ? source.cachedIP : nil
+            finalConfig.cloudInstanceLabel = source.cloudInstanceLabel
+            if source.port == portNum && source.username == targetUsername {
+                finalConfig.hssShorthand = sameRoute ? source.hssShorthand : nil
+                if let loadedKeyID, sshAuthMethod.keyID == loadedKeyID {
+                    finalConfig.fallbackKeyIDs = source.fallbackKeyIDs
+                }
+            }
+        }
+
         finalConfig.herdrAutoEnable = enableHerdr
         finalConfig.herdrAutoMode = effectiveHerdrAutoMode
         finalConfig.zmxAutoEnable = enableZmx
@@ -3165,7 +3110,7 @@ struct FolderPickerSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    PanelBarButton.confirm("Done") { dismiss() }
                 }
             }
         }

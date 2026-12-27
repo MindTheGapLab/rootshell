@@ -811,7 +811,7 @@ final class AgentAttentionCenter {
                   let label = AgentProjectPath.label(forPath: path) else { return false }
             return monitor.noteProject(
                 AgentProjectIdentity(
-                    hostKey: controller.projectHostKey,
+                    hostKey: controller.projectHostKey(for: terminal),
                     path: path,
                     label: label,
                     branch: nil,
@@ -1262,7 +1262,7 @@ final class AgentAttentionCenter {
         guard let terminal = monitor.terminal else { return nil }
         // No pane is connected to a Rex server reached by tailnet or pairing:
         // a command run for it would answer about this device instead.
-        if let rex = RexController.controller(for: terminal), !rex.reachesHostThroughPane { return nil }
+        if let rex = RexController.controller(for: terminal), !rex.reachesHostThroughPane(terminal) { return nil }
         return TerminalConnectionOwner.resolve(for: terminal)
     }
 
@@ -2488,11 +2488,11 @@ final class AgentAttentionCenter {
     private static func screenElapsed(in lines: [String]) -> TimeInterval? {
         for line in lines.reversed() {
             guard line.utf8.contains(UInt8(ascii: "(")),
-                  let match = line.firstMatch(of: screenElapsedRegex) else { continue }
-            let hours = match.output.1.flatMap { Double($0) } ?? 0
-            let minutes = match.output.2.flatMap { Double($0) } ?? 0
-            let seconds = Double(match.output.3) ?? 0
-            return hours * 3600 + minutes * 60 + seconds
+                  let match = line.firstMatch(of: screenElapsedRegex),
+                  let elapsed = AgentElapsedFormat.screenTimer(
+                      hours: match.output.1, minutes: match.output.2, seconds: match.output.3)
+            else { continue }
+            return elapsed
         }
         return nil
     }

@@ -13,7 +13,8 @@ import Foundation
 
 nonisolated enum Rex {
     /// The API revision these shapes were written for.
-    static let apiRevision = 31
+    static let apiRevision = 57
+    static let minimumRevision = 31
     static let controlSubprotocol = "rex.control.v1"
     static let terminalSubprotocol = "rex.data.terminal.v1"
     static let terminalCreator = "com.superlogical.terminal"
@@ -111,6 +112,8 @@ nonisolated struct RexWelcome: Decodable, Equatable {
     let limits: Limits
     let client: Client?
     let apiRevision: Int?
+    let apiServerRevision: Int?
+    let apiMinRevision: Int?
     let features: [String]?
 }
 
@@ -134,14 +137,23 @@ nonisolated enum RexInbound {
             guard let id = object["id"] as? String else { throw RexError.malformed("response without an id") }
             let seq = (object["seq"] as? NSNumber)?.intValue ?? 0
             if let error = object["error"] as? [String: Any] {
-                let remote = try Rex.decoder.decode(RexRemoteError.self, from: Self.json(error))
+                // A refusal in an unknown shape is still this request's answer.
+                let remote = (try? Rex.decoder.decode(RexRemoteError.self, from: Self.json(error))) ?? RexRemoteError(
+                    code: error["code"] as? String ?? "unknown",
+                    message: error["message"] as? String ?? "The server refused the request",
+                    status: (error["status"] as? NSNumber)?.intValue ?? 500)
                 return .response(id: id, seq: seq, result: .failure(remote))
             }
             return .response(id: id, seq: seq, result: .success(try Self.json(object["payload"] ?? [String: Any]())))
         case "event":
             let seq = (object["seq"] as? NSNumber)?.intValue ?? 0
             guard let payload = object["payload"] as? [String: Any] else { return .unknown }
-            return .event(seq: seq, try RexEvent(envelope: payload))
+            if let event = try? RexEvent(envelope: payload) { return .event(seq: seq, event) }
+            // One that cannot be read must not end the connection. It counts
+            // as lost, which has its session read again.
+            return .event(seq: seq, .dropped(
+                eventType: payload["type"] as? String ?? "",
+                sessionID: (payload["payload"] as? [String: Any])?["session_id"] as? String, blockID: nil))
         default:
             return .unknown
         }
@@ -190,6 +202,14 @@ nonisolated struct RexBlockEvent: Sendable {
 
 nonisolated enum RexSessionEvent: Sendable {
     case activeWindowChanged(windowID: String?)
+    var requiresViewRefresh: Bool {
+        switch self {
+        case .viewChanged, .blockAvailabilityChanged: true
+        default: false
+        }
+    }
+
+    case blockAvailabilityChanged
     case blockCreated(blockID: String)
     case blockClosed(blockID: String)
     case blockEvent(RexBlockEvent)
@@ -254,6 +274,8 @@ nonisolated enum RexEvent: Sendable {
     case sessionDestroyed(sessionID: String)
     case sessionMoved(sessionID: String, before: String?)
     case session(sessionID: String, RexSessionEvent)
+    case creatorsChanged(Int)
+    case statusChanged(pluginsGeneration: Int?)
     case keymapChanged
     case hostsChanged
     case promptRequested(callID: String, action: String?, prompt: RexPrompt, timeoutMs: Int)
@@ -282,6 +304,13 @@ nonisolated enum RexEvent: Sendable {
             guard let id = string("session_id"), let inner = fields["event"] as? [String: Any],
                   let innerType = inner["type"] as? String else { self = .unknown(type); return }
             self = .session(sessionID: id, try Self.sessionEvent(innerType, inner["payload"] as? [String: Any] ?? [:]))
+        case "block_creators_changed":
+            self = .creatorsChanged((fields["generation"] as? NSNumber)?.intValue ?? 0)
+        case "network_plugins_changed":
+            // This event is independent of the block-plugin generation.
+            self = .statusChanged(pluginsGeneration: nil)
+        case "plugins_changed":
+            self = .statusChanged(pluginsGeneration: (fields["generation"] as? NSNumber)?.intValue)
         case "keymap_changed":
             self = .keymapChanged
         case "hosts_changed":
@@ -331,6 +360,8 @@ nonisolated enum RexEvent: Sendable {
         switch type {
         case "active_window_changed":
             return .activeWindowChanged(windowID: string("window_id"))
+        case "block_availability_changed", "creator_changed":
+            return .blockAvailabilityChanged
         case "block_created":
             guard let id = string("block_id") else { return .unknown(type) }
             return .blockCreated(blockID: id)

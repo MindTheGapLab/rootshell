@@ -8,6 +8,7 @@ struct TerminalTouchKeyboardSettingsView: View {
     @Setting(Settings.Keyboard.touchLayouts) private var keyboardLayouts
     @Setting(Settings.Keyboard.touchThemeAware) private var themeAware
     @Setting(Settings.Keyboard.touchPhosphorColor) private var phosphorColor
+    @Setting(Settings.Keyboard.touchNeonBrightness) private var neonBrightness
     @Setting(Settings.Keyboard.touchHeight) private var keyboardHeight
     @Setting(Settings.Keyboard.touchHeightDuoFront) private var frontKeyboardHeight
     @Environment(\.duoLayout) private var duoLayout
@@ -17,6 +18,11 @@ struct TerminalTouchKeyboardSettingsView: View {
     @State private var sample = ""
     @State private var previewHeight: CGFloat = 280
     @State private var previewFloating = false
+    private var layoutsWithoutDictionary: [Model.Layout] {
+        enabledLayouts.filter(\.predictionDictionaryMissing)
+    }
+    /// Counts returns to the app: a dictionary can arrive while it is away.
+    @State private var activations = 0
 
     private typealias Model = TerminalTouchKeyboardModel
 
@@ -24,6 +30,13 @@ struct TerminalTouchKeyboardSettingsView: View {
         Binding(
             get: { Model.floatingGlassTintOpacity(floatingGlassTintOpacity) },
             set: { floatingGlassTintOpacity = $0 }
+        )
+    }
+
+    private var neonLevel: Binding<Double> {
+        Binding(
+            get: { Model.neonBrightness(neonBrightness) },
+            set: { neonBrightness = $0 }
         )
     }
 
@@ -58,6 +71,14 @@ struct TerminalTouchKeyboardSettingsView: View {
         .themedList()
         .navigationTitle("Terminal Keyboard")
         .navigationBarTitleDisplayMode(.inline)
+        .task(id: enabledLayouts.map(\.rawValue) + [String(activations)]) {
+            for layout in enabledLayouts {
+                guard !Task.isCancelled, await layout.loadPredictionDictionaries(retryMissing: true) != nil else { return }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            activations += 1
+        }
     }
 
     // MARK: - General
@@ -158,6 +179,23 @@ struct TerminalTouchKeyboardSettingsView: View {
                 .disabled(SettingFileLock.isReadOnly(Settings.Keyboard.touchPhosphorColor.name))
                 .themedRow()
             }
+            if keyboardStyle == .neonGrid {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Neon Brightness")
+                            .settingRow(Settings.Keyboard.touchNeonBrightness)
+                        Spacer()
+                        Text(neonLevel.wrappedValue, format: .wholePercent)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    Slider(value: neonLevel, in: Model.neonBrightnessRange, step: 0.05) {
+                        Text("Neon Brightness")
+                    }
+                }
+                .disabled(SettingFileLock.isReadOnly(Settings.Keyboard.touchNeonBrightness.name))
+                .themedRow()
+            }
             SettingDescribedToggle(
                 Settings.Keyboard.touchThemeAware,
                 title: "Follow Terminal Theme",
@@ -203,6 +241,7 @@ struct TerminalTouchKeyboardSettingsView: View {
             // through: the screen behind it picks, adds, orders and removes.
             NavigationLink {
                 TerminalTouchKeyboardLayoutsView()
+                    .settingsCloseItem()
             } label: {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack {
@@ -283,7 +322,7 @@ struct TerminalTouchKeyboardSettingsView: View {
                 title: "Letter Prediction",
                 description: "Uses recent typing to choose between nearby keys. Turn it off for literal key targeting."
             )
-            .disabled(!keyboardLayout.usesEnglishTextModels)
+            .disabled(enabledLayouts.allSatisfy(\.predictionDictionaryMissing))
             .themedRow()
             SettingDescribedToggle(
                 Settings.Keyboard.touchSuggestions,
@@ -315,8 +354,14 @@ struct TerminalTouchKeyboardSettingsView: View {
         } header: {
             Text("Typing")
         } footer: {
-            if !keyboardLayout.usesEnglishTextModels {
-                Text("Letter Prediction and Suggestions need an English layout.")
+            VStack(alignment: .leading, spacing: 4) {
+                if !layoutsWithoutDictionary.isEmpty {
+                    let names = layoutsWithoutDictionary.map(\.displayName).formatted(.list(type: .and))
+                    Text("Letter Prediction has no system dictionary for \(names).")
+                }
+                if !keyboardLayout.usesEnglishTextModels {
+                    Text("Suggestions need an English layout.")
+                }
             }
         }
     }
@@ -478,8 +523,8 @@ struct TerminalTouchKeyboardSettingsView: View {
 private extension TerminalTouchKeyboardModel.Style {
     var isAnimated: Bool {
         switch self {
-        case .steampunk, .neonGrid, .circuitBoard: true
-        case .flat, .sculpted, .phosphor, .beigeBox: false
+        case .steampunk, .beigeBox, .neonGrid, .circuitBoard: true
+        case .flat, .sculpted, .phosphor: false
         }
     }
 }

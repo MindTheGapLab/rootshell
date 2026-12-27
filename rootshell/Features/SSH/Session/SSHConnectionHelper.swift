@@ -94,9 +94,12 @@ enum SSHConnectionHelper {
         username: String,
         authMethod: SSHConfig.AuthMethod,
         sessionName: String = "",
-        onKeyboardInteractiveChallenge: ((KeyboardInteractiveChallenge) async -> [String]?)? = nil
+        onKeyboardInteractiveChallenge: ((KeyboardInteractiveChallenge) async -> [String]?)? = nil,
+        lifetime: FallbackAuthLifetime = FallbackAuthLifetime(),
+        batchMode: Bool = false
     ) async throws -> SSHAuthenticationMethod {
         let configured = try await makeConfiguredAuthMethod(
+            batchMode: batchMode, lifetime: lifetime,
             username: username,
             authMethod: authMethod,
             sessionName: sessionName,
@@ -110,118 +113,70 @@ enum SSHConnectionHelper {
         return .custom(NoneProbeAuthDelegate(username: username, inner: configured))
     }
 
+    private static func loadIdentity(_ keyID: UUID, batchMode: Bool) async throws -> SSHPrivateKeyVariant {
+        // Renewing managed certificates can launch an interactive browser.
+        if !batchMode { try await ManagedCertificateIdentities.ensureFreshCertificate(forKeyID: keyID) }
+        try Task.checkCancellation()
+        return try await SSHKeyManager.shared.loadPrivateKey(id: keyID, batchMode: batchMode)
+    }
+
     private static func makeConfiguredAuthMethod(
+        batchMode: Bool,
+        lifetime: FallbackAuthLifetime,
         username: String,
         authMethod: SSHConfig.AuthMethod,
         sessionName: String,
         onKeyboardInteractiveChallenge: ((KeyboardInteractiveChallenge) async -> [String]?)?
     ) async throws -> SSHAuthenticationMethod {
-        // When an interactive UI is wired, route every method through a single
-        // composing delegate so keyboard-interactive (2FA/OTP/PAM) is reachable
-        // even under password/key auth.
-        if let onChallenge = onKeyboardInteractiveChallenge {
-            let inner = try await makeInnerOfferDelegate(username: username, authMethod: authMethod)
-            var autoAnswer: String? = nil
-            if case .password(let password) = authMethod { autoAnswer = password }
-            return .custom(KeyboardInteractiveAuthDelegate(
-                username: username,
-                sessionName: sessionName,
-                inner: inner,
-                autoAnswerPassword: autoAnswer,
-                onChallenge: onChallenge
+        func interactive(
+            _ inner: NIOSSHClientUserAuthenticationDelegate?, password: String? = nil
+        ) -> SSHAuthenticationMethod {
+            .custom(KeyboardInteractiveAuthDelegate(
+                username: username, sessionName: sessionName, inner: inner,
+                autoAnswerPassword: password, lifetime: lifetime,
+                onChallenge: onKeyboardInteractiveChallenge ?? { _ in nil }
             ))
         }
 
-        // No interactive UI: preserve the original, non-keyboard-interactive behavior.
         switch authMethod {
         case .password(let password):
-            return .passwordBased(username: username, password: password)
+            // PAM-only hosts can use a saved password even without a prompt UI.
+            return interactive(PasswordAuthDelegate(username: username, password: password), password: password)
 
         case .key(let keyID):
-            // Managed certificate keys (OpenPubkey, step-ca): renew if stale.
-            // No-op for ordinary keys.
-            try await ManagedCertificateIdentities.ensureFreshCertificate(forKeyID: keyID)
-            let keyVariant = try await SSHKeyManager.shared.loadPrivateKey(id: keyID)
+            let keyVariant = try await loadIdentity(keyID, batchMode: batchMode)
             let certifiedKey = SSHKeyManager.shared.usableCertifiedKey(forKeyID: keyID, username: username)
 
             // Citadel's .rsa shortcut cannot carry a certificate; keep it only for
             // the plain non-probe RSA path so existing behavior is unchanged.
-            if certifiedKey == nil, case .rsa(let rsaKey) = keyVariant, publicKeyAuthMode != .probeThenSign {
+            if onKeyboardInteractiveChallenge == nil, certifiedKey == nil,
+               case .rsa(let rsaKey) = keyVariant, publicKeyAuthMode != .probeThenSign {
                 return .rsa(username: username, privateKey: rsaKey)
             }
 
             let candidate = SSHAuthKeyCandidate(variant: keyVariant, certifiedKey: certifiedKey)
-            return .custom(NIOKeyAuthDelegate(
+            let key = NIOKeyAuthDelegate(
                 username: username,
                 privateKey: candidate.nioPrivateKey,
                 legacyRSAKey: candidate.legacyRSAAuthenticationKey,
                 certifiedKey: certifiedKey,
                 publicKeyAuthMode: publicKeyAuthMode
-            ))
+            )
+            return onKeyboardInteractiveChallenge == nil ? .custom(key) : interactive(key)
 
         case .savedPassword:
             throw SSHError.invalidConfiguration("Saved password must be resolved before connection")
 
         case .none:
-            return .custom(NoneAuthDelegate(username: username))
+            let none = NoneAuthDelegate(username: username)
+            return onKeyboardInteractiveChallenge == nil ? .custom(none) : interactive(none)
 
         case .keyboardInteractive:
-            // Keyboard-interactive without an interactive UI cannot answer prompts.
-            // Offer it but cancel any challenge so auth fails cleanly rather than hanging.
-            return .custom(KeyboardInteractiveAuthDelegate(
-                username: username, sessionName: sessionName, inner: nil,
-                autoAnswerPassword: nil, onChallenge: { _ in nil }
-            ))
+            return interactive(nil)
 
         case .unknown(let rawType):
             throw SSHError.invalidConfiguration("Unsupported authentication method '\(rawType)'. Update the app to use this connection.")
         }
-    }
-
-    /// Build the primary (inner) offer delegate for the composing
-    /// keyboard-interactive delegate. Returns nil for the explicit
-    /// keyboard-interactive method (the composing delegate offers it directly).
-    private static func makeInnerOfferDelegate(
-        username: String,
-        authMethod: SSHConfig.AuthMethod
-    ) async throws -> NIOSSHClientUserAuthenticationDelegate? {
-        switch authMethod {
-        case .password(let password):
-            // Route password through a custom delegate (not Citadel's `.user`
-            // `.passwordBased`) so the keyboard-interactive challenge can be
-            // forwarded to the same delegate object.
-            return PasswordAuthDelegate(username: username, password: password)
-        case .key(let keyID):
-            try await ManagedCertificateIdentities.ensureFreshCertificate(forKeyID: keyID)
-            let keyVariant = try await SSHKeyManager.shared.loadPrivateKey(id: keyID)
-            return makeKeyDelegate(username: username, keyID: keyID, variant: keyVariant)
-        case .savedPassword:
-            throw SSHError.invalidConfiguration("Saved password must be resolved before connection")
-        case .none:
-            return NoneAuthDelegate(username: username)
-        case .keyboardInteractive:
-            return nil
-        case .unknown(let rawType):
-            throw SSHError.invalidConfiguration("Unsupported authentication method '\(rawType)'. Update the app to use this connection.")
-        }
-    }
-
-    /// Build a single-key offer delegate for any supported key variant.
-    /// When the key has a usable certificate, it is offered before the plain key.
-    private static func makeKeyDelegate(
-        username: String,
-        keyID: UUID,
-        variant: SSHPrivateKeyVariant
-    ) -> NIOSSHClientUserAuthenticationDelegate {
-        let certifiedKey = SSHKeyManager.shared.usableCertifiedKey(forKeyID: keyID, username: username)
-        let candidate = SSHAuthKeyCandidate(variant: variant, certifiedKey: certifiedKey)
-        return NIOKeyAuthDelegate(
-            username: username,
-            privateKey: candidate.nioPrivateKey,
-            legacyRSAKey: candidate.legacyRSAAuthenticationKey,
-            certifiedKey: certifiedKey,
-            publicKeyAuthMode: publicKeyAuthMode
-        )
     }
 
     /// True when the auth method for `config` should be built before dialing: building it
@@ -237,11 +192,8 @@ enum SSHConnectionHelper {
             return true
         case .key(let keyID):
             // Fallback keys are only loaded during the SSH handshake.
-            guard !SSHKeyManager.shared.keysNeedingUnlock.contains(keyID),
-                  let key = SSHKeyManager.shared.findKey(id: keyID) else { return true }
-            return key.authRequirement != .none || key.secureEnclaveInfo != nil
-                || key.externalAgentInfo != nil || key.nativeFIDO2Info != nil
-                || key.openPubkeyInfo != nil || key.stepCAInfo != nil
+            guard let key = SSHKeyManager.shared.findKey(id: keyID) else { return true }
+            return SSHKeyManager.shared.mayRequireInteraction(key)
         }
     }
 
@@ -284,7 +236,10 @@ enum SSHConnectionHelper {
 
     /// Pre-resolves `.local` to a routable IPv4 (or the cached IP) and CGNAT hosts to IPv4,
     /// keeping NWConnection on one deterministic family.
-    private static func resolveDirectConnectHost(for config: SSHConfig) async -> String {
+    static func resolveDirectConnectHost(for config: SSHConfig) async throws -> String {
+        if let ip = try await NetworkAddressUtils.requestedAddress(hostname: config.host, family: config.shellOptions.addressFamily) {
+            return ip
+        }
         if config.host.hasSuffix(".local") {
             if let ipv4 = await NetworkAddressUtils.resolveToRoutableIPv4(hostname: config.host) {
                 logger.info("Resolved \(config.host) to IPv4: \(ipv4)")
@@ -311,23 +266,10 @@ enum SSHConnectionHelper {
         sessionName: String? = nil,
         onKeyboardInteractiveChallenge: ((KeyboardInteractiveChallenge) async -> [String]?)? = nil
     ) async throws -> SSHAuthAttempt {
-        let label = sessionName ?? config.displayName
-        if case .key(let keyID) = config.authMethod,
-           let fallbackIDs = config.fallbackKeyIDs, !fallbackIDs.isEmpty {
-            return try await buildMultiKeyAuth(
-                username: config.username,
-                primaryKeyID: keyID,
-                fallbackKeyIDs: fallbackIDs,
-                sessionName: label,
-                onKeyboardInteractiveChallenge: onKeyboardInteractiveChallenge
-            )
-        }
-        return SSHAuthAttempt(try await buildAuthMethod(
-            username: config.username,
-            authMethod: config.authMethod,
-            sessionName: label,
-            onKeyboardInteractiveChallenge: onKeyboardInteractiveChallenge
-        ))
+        try await buildAuthAttempt(
+            batchMode: config.shellOptions.batch, username: config.username, authMethod: config.authMethod, fallbackKeyIDs: config.fallbackKeyIDs,
+            sessionName: sessionName ?? config.displayName, onKeyboardInteractiveChallenge: onKeyboardInteractiveChallenge
+        )
     }
 
     /// Build auth method from JumpHostConfig, with multi-key fallback support
@@ -336,35 +278,40 @@ enum SSHConnectionHelper {
         sessionName: String? = nil,
         onKeyboardInteractiveChallenge: ((KeyboardInteractiveChallenge) async -> [String]?)? = nil
     ) async throws -> SSHAuthAttempt {
-        let label = sessionName ?? "[Jump Host] \(jumpConfig.displayName)"
-        if case .key(let keyID) = jumpConfig.authMethod,
-           let fallbackIDs = jumpConfig.fallbackKeyIDs, !fallbackIDs.isEmpty {
+        try await buildAuthAttempt(
+            batchMode: jumpConfig.batchMode, username: jumpConfig.username, authMethod: jumpConfig.authMethod, fallbackKeyIDs: jumpConfig.fallbackKeyIDs,
+            sessionName: sessionName ?? "[Jump Host] \(jumpConfig.displayName)", onKeyboardInteractiveChallenge: onKeyboardInteractiveChallenge
+        )
+    }
+
+    private static func buildAuthAttempt(
+        batchMode: Bool, username: String, authMethod: SSHConfig.AuthMethod, fallbackKeyIDs: [UUID]?,
+        sessionName: String, onKeyboardInteractiveChallenge: ((KeyboardInteractiveChallenge) async -> [String]?)?
+    ) async throws -> SSHAuthAttempt {
+        if case .key(let keyID) = authMethod, let fallbackKeyIDs, !fallbackKeyIDs.isEmpty {
             return try await buildMultiKeyAuth(
-                username: jumpConfig.username,
-                primaryKeyID: keyID,
-                fallbackKeyIDs: fallbackIDs,
-                sessionName: label,
-                onKeyboardInteractiveChallenge: onKeyboardInteractiveChallenge
+                batchMode: batchMode, username: username, primaryKeyID: keyID, fallbackKeyIDs: fallbackKeyIDs,
+                sessionName: sessionName, onKeyboardInteractiveChallenge: onKeyboardInteractiveChallenge
             )
         }
-        return SSHAuthAttempt(try await buildAuthMethod(
-            username: jumpConfig.username,
-            authMethod: jumpConfig.authMethod,
-            sessionName: label,
-            onKeyboardInteractiveChallenge: onKeyboardInteractiveChallenge
-        ))
+        let lifetime = FallbackAuthLifetime()
+        let method = try await buildAuthMethod(
+            username: username, authMethod: authMethod, sessionName: sessionName,
+            onKeyboardInteractiveChallenge: onKeyboardInteractiveChallenge, lifetime: lifetime, batchMode: batchMode
+        )
+        return SSHAuthAttempt(method, lifetime: lifetime)
     }
 
     /// Build a multi-key auth method that tries primary key then fallbacks in order
     private static func buildMultiKeyAuth(
+        batchMode: Bool,
         username: String,
         primaryKeyID: UUID,
         fallbackKeyIDs: [UUID],
         sessionName: String = "",
         onKeyboardInteractiveChallenge: ((KeyboardInteractiveChallenge) async -> [String]?)? = nil
     ) async throws -> SSHAuthAttempt {
-        try await ManagedCertificateIdentities.ensureFreshCertificate(forKeyID: primaryKeyID)
-        let primaryKey = try await SSHKeyManager.shared.loadPrivateKey(id: primaryKeyID)
+        let primaryKey = try await loadIdentity(primaryKeyID, batchMode: batchMode)
         let primary = SSHAuthKeyCandidate(
             variant: primaryKey,
             certifiedKey: SSHKeyManager.shared.usableCertifiedKey(forKeyID: primaryKeyID, username: username)
@@ -375,9 +322,7 @@ enum SSHConnectionHelper {
         let fallbacks = fallbackKeyIDs.map { fallbackID -> MultiKeyAuthDelegate.FallbackLoader in
             {
                 try await loadFallback(keyID: fallbackID) {
-                    try await ManagedCertificateIdentities.ensureFreshCertificate(forKeyID: fallbackID)
-                    try Task.checkCancellation()
-                    let key = try await SSHKeyManager.shared.loadPrivateKey(id: fallbackID)
+                    let key = try await loadIdentity(fallbackID, batchMode: batchMode)
                     try Task.checkCancellation()
                     return SSHAuthKeyCandidate(
                         variant: key,
@@ -397,7 +342,7 @@ enum SSHConnectionHelper {
             username: username,
             sessionName: sessionName,
             inner: multiKey,
-            autoAnswerPassword: nil,
+            lifetime: multiKey.lifetime,
             onChallenge: onChallenge
         ))
         return SSHAuthAttempt(method, lifetime: multiKey.lifetime)
@@ -699,7 +644,7 @@ enum SSHConnectionHelper {
                 },
                 prepareAuthFirst: shouldPrepareAuthBeforeDialing(for: config),
                 dial: {
-                    let connectHost = await Self.resolveDirectConnectHost(for: config)
+                    let connectHost = try await Self.resolveDirectConnectHost(for: config)
                     let channel = try await MPTCPBootstrap.connectPlainChannel(
                         host: connectHost,
                         port: config.port,

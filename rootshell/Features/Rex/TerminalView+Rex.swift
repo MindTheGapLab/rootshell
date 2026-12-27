@@ -32,13 +32,14 @@ extension Ghostty.TerminalView {
         kind: RexServerKind = .rex,
         socketPath: String? = nil,
         instanceID: String? = nil,
+        hostLabel: String? = nil,
         restoring saved: SerializableRexConnection? = nil
     ) {
         guard allowsHerdrControlDiscoveryAttach,
               let tabsModel = TmuxWindowRegistry.tabsModel(for: windowId) else { return }
         RexController.start(
             on: self, tabsModel: tabsModel, sessionLabel: sessionLabel, sessionID: sessionID,
-            joinMode: joinMode, kind: kind, socketPath: socketPath, instanceID: instanceID, restoring: saved)
+            joinMode: joinMode, kind: kind, socketPath: socketPath, instanceID: instanceID, hostLabel: hostLabel, restoring: saved)
     }
 
     /// Auto-start hook for connections whose profile opens Rex.
@@ -233,6 +234,46 @@ extension Ghostty.TerminalView {
         return controller.takeBoundKey(key, from: pane)
     }
 
+    func rexWheelModifiers(for flags: UIKeyModifierFlags) -> RexWheelModifiers? {
+        guard session is RexPaneSession, !flags.isEmpty,
+              let controller = RexController.controller(for: self), controller.keymap.hasWheelBindings else { return nil }
+        // Only the keyboard's first responder tracks physical modifier
+        // sides (including Right Option's synthetic Control on iPad).
+        // The hovered pane still owns the binding and its action.
+        let keyboard = KeyboardTracker.shared.focusedTerminalView() ?? self
+        let logical = ModTapManager.shared.logicalFlags(flags)
+        let snapshot = RexWheelModifiers(Self.rexMods(keyboard.ghosttyInputMods(from: logical)))
+        return controller.bindsWheel(nil, mods: snapshot.mods) ? snapshot : nil
+    }
+
+    func rexWheelKeys(for pan: UIPanGestureRecognizer, modifiers: RexWheelModifiers, steps: inout RexWheelSteps) -> [String] {
+        guard session is RexPaneSession, let controller = RexController.controller(for: self) else { return [] }
+        return steps.keys(for: pan.translation(in: self), velocity: pan.velocity(in: self)) {
+            controller.bindsWheel($0, mods: modifiers.mods)
+        }
+    }
+
+    /// Whether a pan is a wheel or trackpad scroll that belongs to a binding.
+    /// Fingers on the screen never do, whatever a keyboard holds down.
+    func isRexBoundScroll(_ pan: UIPanGestureRecognizer, modifiers: RexWheelModifiers? = nil) -> Bool {
+        guard pan.numberOfTouches == 0, let modifiers = modifiers ?? rexWheelModifiers(for: pan.modifierFlags) else {
+            return false
+        }
+        // Both recognizers must yield an unsupported direction to normal
+        // scrolling, even when the opposite direction uses the same chord.
+        var first = RexWheelSteps(mods: modifiers.mods)
+        return !rexWheelKeys(for: pan, modifiers: modifiers, steps: &first).isEmpty
+    }
+
+    /// One wheel step over this pane, as a key pressed and let go.
+    func takeRexWheelStep(_ name: String, modifiers: RexWheelModifiers) {
+        guard let pane = session as? RexPaneSession, let controller = RexController.controller(for: self) else { return }
+        var key = RexKey.named(name, mods: modifiers.wire)
+        _ = controller.takeBoundKey(key, from: pane, beforeShortcuts: true)
+        key.action = "release"
+        _ = controller.takeBoundKey(key, from: pane)
+    }
+
     /// A key going up ends its hold, however its press was taken.
     func releaseRexBoundKey(_ keyCode: UIKeyboardHIDUsage) {
         RexController.controller(for: self)?.boundKeysDown.remove(RexKeyNames.name(hidUsage: keyCode.rawValue))
@@ -310,21 +351,11 @@ extension Ghostty.TerminalView {
         }
     }
 
-    /// The grid the surface's terminal is at, or nil when it is busy or has
-    /// none yet. Read without waiting, so it is safe on the main actor.
-    var rexTerminalGrid: (cols: Int, rows: Int)? {
-        guard let surface else { return nil }
-        var cols: UInt16 = 0
-        var rows: UInt16 = 0
-        guard ghostty_surface_terminal_grid(surface, &cols, &rows) else { return nil }
-        return (Int(cols), Int(rows))
-    }
-
     /// Lets a Rex pane's held output go if the terminal is at the grid it
     /// waits for. A terminal busy just now is asked a few more times; the
     /// controller's own limit on the wait covers one that stays busy.
     func confirmRexTerminalGrid(for session: RexPaneSession) {
-        if let grid = rexTerminalGrid {
+        if let grid = appliedTerminalGrid {
             session.output.confirmGrid(cols: grid.cols, rows: grid.rows)
             return
         }
@@ -333,7 +364,7 @@ extension Ghostty.TerminalView {
             for _ in 0..<20 {
                 try? await Task.sleep(for: .milliseconds(5))
                 guard let self, let session, session.output.isHolding else { return }
-                if let grid = self.rexTerminalGrid {
+                if let grid = self.appliedTerminalGrid {
                     session.output.confirmGrid(cols: grid.cols, rows: grid.rows)
                     return
                 }
@@ -385,10 +416,20 @@ extension Ghostty.TerminalView {
         setRexFitFontSize(next >= own ? nil : next)
     }
 
+    /// The fit size on its way to the surface, or else the one it has.
+    var rexTargetFitFontSize: Double? {
+        rexFitInFlight.map { $0.size } ?? rexFitFontSize
+    }
+
+    /// Back to the pane's own size, which the user just changed.
+    func endRexFontFit() {
+        rexFitCeiling = nil
+        setRexFitFontSize(nil)
+    }
+
     private func setRexFitFontSize(_ size: Double?) {
         // Against the size on its way, so repeated layouts don't queue it again.
-        let pending = rexFitInFlight.map { $0.size } ?? rexFitFontSize
-        guard size != pending, let surface, let ghosttyApp else { return }
+        guard size != rexTargetFitFontSize, let surface, let ghosttyApp else { return }
         rexFitChangeCount &+= 1
         let change = rexFitChangeCount
         rexFitInFlight = (change, size, false)

@@ -80,6 +80,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     }()
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        #if ENABLE_DEVTOOLS && os(iOS) && !targetEnvironment(macCatalyst)
+        EditorScratchDirectory.recover()
+        #endif
         // Capture any wedge tombstone from the previous run BEFORE any
         // checkpoints from this session can grow the file past the rotation
         // size. The scanner only reads ~4KB so it's safe to call here.
@@ -90,6 +93,16 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             ("backgroundLaunch", UIApplication.shared.applicationState == .background),
         ])
         SystemKeyboardCrashGuard.install()
+        #if !CHINA_BUILD && os(iOS) && !targetEnvironment(macCatalyst)
+        // Here, not in a scene: a widget toggle can launch the app without one.
+        VPNWidgetActions.setInAppTailscale = { on in
+            if on {
+                try await TailnetInAppEngine.shared.turnOn(showsLogin: false)
+            } else {
+                await TailnetInAppEngine.shared.turnOff()
+            }
+        }
+        #endif
         ForegroundWedgeWatchdog.shared.noteMainActorServiced("AppDelegate.launch")
         LifecycleDebugLogger.shared.logMarker("APP LAUNCH")
         TmuxDebugLogger.shared.marker("APP LAUNCH")

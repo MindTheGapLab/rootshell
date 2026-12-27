@@ -125,31 +125,6 @@ extension MainView {
         }
     }
 
-    func handleSplitResize(tabIndex: Int, node: SplitTree<SplitPaneView>.Node, ratio: Double) {
-        guard tabIndex < terminals.count else { return }
-
-        // Update the split ratio in the tree
-        do {
-            if case .split(let split) = node {
-                let newSplit = SplitTree<SplitPaneView>.Node.Split(
-                    direction: split.direction,
-                    ratio: ratio,
-                    left: split.left,
-                    right: split.right
-                )
-                terminals[tabIndex].splitTree = try terminals[tabIndex].splitTree.replace(
-                    node: node,
-                    with: .split(newSplit)
-                )
-
-                // Post layout invalidation to ensure terminals receive resize notification
-                NotificationCenter.default.post(name: .terminalLayoutInvalidation, object: nil)
-            }
-        } catch {
-            Ghostty.logger.error("Failed to resize split: \(error)")
-        }
-    }
-
     /// `startDirectory` (absolute, on the pane's target) makes the new shell
     /// start there instead of inheriting; nil keeps today's behaviour.
     func createSplit(direction: SplitTree<SplitPaneView>.NewDirection, startDirectory: String? = nil) {
@@ -289,13 +264,18 @@ extension MainView {
 
     func navigateSplit(direction: SplitTree<SplitPaneView>.FocusDirection) {
         guard terminals.indices.contains(selectedTabIndex) else { return }
-        guard let focusedPane = terminals[selectedTabIndex].focusedPane else { return }
-        let tree = terminals[selectedTabIndex].splitTree
-        guard let currentNode = tree.node(view: focusedPane) else { return }
+        let tab = terminals[selectedTabIndex]
+        let tree = tab.splitTree
+        guard let focusedPane = tab.focusedPane,
+              let currentNode = tree.node(view: focusedPane),
+              let targetView = tree.focusTarget(for: direction, from: currentNode) else { return }
 
-        if let targetView = terminals[selectedTabIndex].splitTree.focusTarget(for: direction, from: currentNode) {
-            setFocusedPane(targetView, inTab: selectedTabIndex)
+        // Zoom hides tiled siblings, but floating panes remain visible.
+        if !tab.isMultiplexerWindow, let zoomed = tree.zoomed,
+           tree.root?.contains(targetView) == true, !zoomed.contains(targetView) {
+            tab.splitTree = tree.toggleZoom(for: zoomed)
         }
+        setFocusedPane(targetView, inTab: selectedTabIndex)
     }
 
     /// Navigate to a specific terminal from a notification click
@@ -419,50 +399,32 @@ extension MainView {
         }
     }
 
-    /// Pane swipe presets: all panes, each pane zoomed in tree order, then all
-    /// panes again. A tab with one pane switches tabs instead.
-    func cyclePaneZoom(forward: Bool) {
-        guard terminals.indices.contains(selectedTabIndex) else { return }
-        let tab = terminals[selectedTabIndex]
-        guard !tab.paneMove.isPending, tabsModel.fullScreenPaneID == nil else { return }
+    /// A pane swipe landed on `target`: it takes the focus, and the zoom when
+    /// the tab has one. False when the move can't be made now.
+    func focusSwipedPane(_ target: SplitPaneView, in tab: TabModel) -> Bool {
+        guard tab.isSelectedInWindow, let index = terminals.firstIndex(where: { $0 === tab }),
+              !tab.paneMove.isPending, tabsModel.fullScreenPaneID == nil,
+              tab.splitTree.contains(target) else { return false }
         let tree = tab.splitTree
-        // Zoom is the layout's: local floating panes stay out of the cycle.
-        let terminalPanes = tree.terminalLeaves
-        let serverZoom = tab.isMultiplexerWindow || terminalPanes.contains { $0.isTmuxPane || $0.isHerdrPane || $0.isRexPane }
-        let panes: [SplitPaneView] = serverZoom ? terminalPanes : (tree.root?.leaves() ?? [])
-        guard panes.count > 1 else {
-            if forward { nextTab() } else { previousTab() }
-            return
-        }
-        var zoomedPane: SplitPaneView?
-        if case .leaf(let view) = tree.zoomed { zoomedPane = view }
-        let zoomedIndex = zoomedPane.flatMap { zoomed in panes.firstIndex { $0 === zoomed } }
-        let target = PaneZoomCycle.target(zoomedIndex: zoomedIndex, count: panes.count, forward: forward)
-            .map { panes[$0] }
-
-        // Server-owned zoom; the layout reconcile projects it back into the tree.
-        if serverZoom {
-            guard tab.canTogglePaneZoom else { return }
-            if let target {
-                SplitTreeHostingView.paneZoomRequest(for: terminalPanes)?(target.uuid)
-            } else if let zoomedTerminal = zoomedPane?.asTerminal {
-                if zoomedTerminal.isTmuxPane {
-                    zoomedTerminal.requestTmuxToggleZoom()
-                } else if zoomedTerminal.isRexPane {
-                    RexController.controller(for: zoomedTerminal)?.requestZoom(of: zoomedTerminal, zoom: false)
-                } else {
-                    zoomedTerminal.requestHerdrToggleZoom()
-                }
+        // Server-owned zoom; the layout reconcile projects it and the focus back.
+        if tree.holdsServerZoom {
+            guard let request = SplitTreeHostingView.paneZoomRequest(for: tree.shownServerTerminals),
+                  request(target.uuid) else { return false }
+            // A layout that comes back leaves a focused local pane its focus, so
+            // move it here. After the zoom, which already picks the server's pane;
+            // tmux and herdr do this in their own zoom requests.
+            if tab.hasFocusedLocalPane, target.asTerminal?.isRexPane == true {
+                setFocusedPane(target, inTab: index)
             }
-            return
+            return true
         }
-
-        tab.splitTree = SplitTree(
-            root: tree.root, zoomed: target.flatMap { tree.root?.node(view: $0) },
-            floating: tree.floating, minimized: tree.minimized)
-        if let target {
-            setFocusedPane(target, inTab: selectedTabIndex)
+        // Local floating panes stay visible over a zoom, so they only take the focus.
+        if tree.zoomed != nil, let node = tree.root?.node(view: target) {
+            tab.splitTree = SplitTree(
+                root: tree.root, zoomed: node, floating: tree.floating, minimized: tree.minimized)
         }
+        setFocusedPane(target, inTab: index)
+        return true
     }
 
     func closeSplit(targeting targetPane: SplitPaneView? = nil, leaveMuxSession: Bool = false) {

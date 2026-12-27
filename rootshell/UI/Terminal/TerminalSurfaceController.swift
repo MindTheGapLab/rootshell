@@ -111,10 +111,11 @@ final class TerminalSurfaceController: NSObject {
         return true
     }
 
-    func invalidateCachedSize() {
+    /// `keepingSentGrid` leaves the session alone unless the grid really changes.
+    func invalidateCachedSize(keepingSentGrid: Bool = false) {
         lastFramebufferSize = nil
         lastContentScaleFactor = nil
-        lastSentGridSize = nil
+        if !keepingSentGrid { lastSentGridSize = nil }
     }
 
     /// A pipe-backed surface sizes its session from the pty_resize action,
@@ -329,11 +330,9 @@ final class TerminalSurfaceController: NSObject {
         installSurface(surface)
 
         if let controller = TmuxController.controller(forOwnerSurface: binding.parentSurface),
-           let target = controller.overrideFontSize(forWindowId: binding.windowId) {
-            let delta = Int((target - FontManager.shared.currentFontSize).rounded())
-            if delta != 0 {
-                host.surfaceGhosttyApp?.changeFontSize(surface: surface, delta: delta)
-            }
+           let target = controller.overrideFontSize(forWindowId: binding.windowId),
+           target != FontManager.shared.currentFontSize {
+            host.surfaceGhosttyApp?.setFontSize(surface: surface, points: target)
         }
 
         setInitialOcclusion(on: surface)
@@ -347,6 +346,14 @@ final class TerminalSurfaceController: NSObject {
 
         guard let app = host.surfaceAppPointer else {
             Ghostty.logger.error("Cannot create surface: app pointer is nil")
+            return
+        }
+
+        // `parentSurface` is a raw pointer that can outlive its gateway, and its
+        // address can be reused. (id=tmux-stale-parent-surface)
+        if let binding = host.surfaceTmuxPaneBinding,
+           host.surfaceGhosttyApp?.surfaceView(for: binding.parentSurface)?.uuid != binding.parentUUID {
+            Ghostty.logger.error("Cannot create tmux pane surface: gateway is gone (window=\(binding.windowId) pane=\(binding.paneId))")
             return
         }
 

@@ -114,8 +114,10 @@ struct DefaultKeysOrderView: View {
     }
 
     private func removeFromDefaults(at offsets: IndexSet) {
-        for index in offsets {
-            let keyID = sshKeyManager.defaultKeyIDs[index]
+        // Offsets index the displayed rows, which skip IDs with no saved key.
+        let shown = defaultKeys
+        let keyIDs = offsets.filter { shown.indices.contains($0) }.map { shown[$0].id }
+        for keyID in keyIDs {
             sshKeyManager.removeFromDefaults(id: keyID)
         }
     }
@@ -140,29 +142,8 @@ private struct DefaultKeyRow: View {
                     .clipShape(Circle())
             }
 
-            // Key type badge
-            let keyTypeColor = key.keyType.badgeTint
-            let fill = keyTypeColor.opacity(0.18)
-            Text(key.badgeLabel)
-                .font(.caption.bold())
-                .themedForeground(keyTypeColor)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .themedSurface(fill)
-                .background(fill)
-                .cornerRadius(4)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(key.name)
-                    .font(.body)
-
-                Text(key.formattedFingerprint)
-                    .font(.caption)
-                    .themedForeground(.secondary)
-                    .lineLimit(1)
-            }
+            SSHKeyLabel(key: key)
         }
-        .padding(.vertical, 2)
     }
 }
 

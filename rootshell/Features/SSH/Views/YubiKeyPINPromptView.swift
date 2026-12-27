@@ -20,7 +20,7 @@ struct YubiKeyPINPromptView: View {
     var body: some View {
         ScrollView {
             SecurityKeyPINEntry(
-                purpose: .piv(slot: request.keyName, attemptsRemaining: request.attemptsRemaining),
+                purpose: .piv(request),
                 onSubmit: onSubmit,
                 onCancel: onCancel
             )
@@ -103,7 +103,8 @@ struct YubiKeyPINSubSheet: ViewModifier {
     YubiKeyPINPromptView(
         request: YubiKeyPINRequest(
             sceneSessionID: "preview",
-            keyName: "Authentication (9a)",
+            serial: 12_345_678,
+            slot: .authentication,
             attemptsRemaining: 3
         ) { _ in },
         onSubmit: { _ in },

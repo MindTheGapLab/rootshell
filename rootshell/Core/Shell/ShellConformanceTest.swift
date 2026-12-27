@@ -45,6 +45,8 @@ nonisolated enum ShellConformanceTest {
         var tier: Tier = .pure
         /// Echo the rendered pipeline instead of running external commands.
         var pipelineTerminal: Bool? = nil
+        /// Capture the actual command reconstructed for the native dispatcher.
+        var renderExternal = false
     }
 
     /// Real ios_system hooks for the external tier.
@@ -161,10 +163,20 @@ nonisolated enum ShellConformanceTest {
             }
         }
 
+        let executeExternal: @Sendable (String) -> Int32
+        if c.renderExternal {
+            executeExternal = { command in
+                outputLock.withLock { captured.append(Data(command.utf8)) }
+                return 0
+            }
+        } else {
+            executeExternal = hooks?.executeExternal ?? { @Sendable _ in 127 }
+        }
+
         let interpreter = ShellInterpreter(
             environment: environment,
             cancellationToken: token,
-            executeExternal: hooks?.executeExternal ?? { @Sendable _ in 127 },
+            executeExternal: executeExternal,
             captureExternal: hooks?.captureExternal ?? { @Sendable _, _ in 127 },
             streamExternal: renderPipeline,
             stdoutIsTerminal: c.pipelineTerminal == true,
@@ -332,6 +344,51 @@ nonisolated enum ShellConformanceTest {
         Case(id: "base.eval",
              script: "eval \"echo evaled\"",
              expect: .exact("evaled\n"), expectedExit: 0),
+        Case(id: "base.function-recursion-limit",
+             script: "f(){ f; }; f; echo unreachable",
+             expect: .contains("f: maximum function nesting level exceeded"), expectedExit: 1),
+        Case(id: "base.eval-recursion-limit",
+             script: "x='eval \"$x\"'; eval \"$x\"",
+             expect: .contains("eval: maximum eval nesting level exceeded"), expectedExit: 1),
+        // The stage error goes to stderr, which this runner drops; a hang
+        // would hit the watchdog and exit 130.
+        Case(id: "base.pipeline-recursion-limit",
+             script: "x='true | eval \"$x\"'; eval \"$x\"",
+             expect: .exact(""), expectedExit: 1),
+        // 32,768 parens, `-o`s or `!`s, built by doubling.
+        Case(id: "base.parse-nesting-limit",
+             script: "o='(('; i=0; while [ $i -lt 14 ]; do o=\"$o$o\"; i=$((i+1)); done; eval \"${o}true\"",
+             expect: .contains("command nested too deeply"), expectedExit: 1),
+        Case(id: "base.arithmetic-nesting-limit",
+             script: "o='(('; i=0; while [ $i -lt 14 ]; do o=\"$o$o\"; i=$((i+1)); done; let \"${o}1\"",
+             expect: .contains("arithmetic expression nested too deeply"), expectedExit: 1),
+        Case(id: "base.test-nesting-limit",
+             script: "o='x -o x -o '; i=0; while [ $i -lt 14 ]; do o=\"$o$o\"; i=$((i+1)); done; test $o x",
+             expect: .contains("test expression nested too deeply"), expectedExit: 1),
+        Case(id: "base.and-or-chain",
+             script: "false && echo no || echo b && echo c; false || false && echo no; echo $?",
+             expect: .exact("b\nc\n1\n"), expectedExit: 0),
+        Case(id: "base.and-or-errexit-steering",
+             script: "set -e; false && echo no; false || false || true; echo after",
+             expect: .exact("after\n"), expectedExit: 0),
+        Case(id: "base.and-or-errexit-last",
+             script: "set -e; true && false; echo unreachable",
+             expect: .notContains("unreachable"), expectedExit: 1),
+        Case(id: "base.and-or-long-chain",
+             script: "o='true && '; i=0; while [ $i -lt 14 ]; do o=\"$o$o\"; i=$((i+1)); done; eval \"${o}echo done\"",
+             expect: .exact("done\n"), expectedExit: 0),
+        Case(id: "base.double-bracket-long-chain",
+             script: "o='a && ! ! a || '; i=0; while [ $i -lt 13 ]; do o=\"$o$o\"; i=$((i+1)); done; eval \"[[ ${o}a ]]\" && echo ok",
+             expect: .exact("ok\n"), expectedExit: 0),
+        Case(id: "base.expansion-nesting-limit",
+             script: "o='${a:-'; c='}'; i=0; while [ $i -lt 15 ]; do o=\"$o$o\"; c=\"$c$c\"; i=$((i+1)); done; eval \"echo ${o}x${c}\"",
+             expect: .notContains("x\n"), expectedExit: 1),
+        Case(id: "base.test-long-negation",
+             script: "o='! ! '; i=0; while [ $i -lt 14 ]; do o=\"$o$o\"; i=$((i+1)); done; test $o x",
+             expect: .exact(""), expectedExit: 0),
+        Case(id: "base.function-recursion-depth",
+             script: "f(){ if [ $1 -lt 50 ]; then f $(( $1 + 1 )); else echo $1; fi; }; f 0",
+             expect: .exact("50\n"), expectedExit: 0),
         Case(id: "base.read-builtin",
              script: "read x; echo \"got:$x\"",
              stdin: ["line1"],
@@ -425,6 +482,27 @@ nonisolated enum ShellConformanceTest {
         Case(id: "p1.printf-float",
              script: "printf '%.2f' 3.14159",
              expect: .exact("3.14"), expectedExit: 0),
+        Case(id: "p1.printf-negative-star",
+             script: "printf '[%.*s][%*s]' -1 hello -3 a",
+             expect: .exact("[hello][a  ]"), expectedExit: 0),
+        Case(id: "p1.printf-unicode-digit",
+             script: "printf '%²s' a",
+             expect: .contains("%²"), expectedExit: 0),
+        Case(id: "p1.printf-huge-width",
+             script: "x=$(printf '%99999999999999999999s' a); echo ${#x}",
+             expect: .exact("1048576\n"), expectedExit: 0),
+        Case(id: "p1.shift-negative",
+             script: "set -- a b; shift -1; echo \"$? $#\"",
+             expect: .contains("1 2\n")),
+        Case(id: "p1.arith-overflow-wraps",
+             script: "echo $(( 9223372036854775807 + 1 )) $(( 10000000000 * 10000000000 ))",
+             expect: .exact("-9223372036854775808 7766279631452241920\n"), expectedExit: 0),
+        Case(id: "p1.arith-min-div-neg-one",
+             script: "m=$(( -9223372036854775807 - 1 )); echo $(( m / -1 )) $(( m % -1 )) $(( -m ))",
+             expect: .exact("-9223372036854775808 0 -9223372036854775808\n"), expectedExit: 0),
+        Case(id: "p1.substring-huge-length",
+             script: "v=hello; echo ${v:1:9223372036854775807}",
+             expect: .exact("ello\n"), expectedExit: 0),
 
         // --- Background jobs ---
         Case(id: "p2.background-job",
@@ -542,6 +620,85 @@ nonisolated enum ShellConformanceTest {
              script: "[[ '~draft' == ~* ]] && echo yes; [[ '~draft' == ~'d'* ]] && echo yes; [[ '~d*' == ~'d*' ]] && echo yes",
              expect: .exact("yes\nyes\nyes\n"), expectedExit: 0),
 
+        // Native redirection reconstruction must preserve filenames and the
+        // selected descriptor, after tokenization and variable expansion.
+        Case(id: "native-redir.render-quoted-target",
+             script: "curl https://example.com >& 'download log'",
+             expect: .exact("curl https://example.com >&'download log'"),
+             renderExternal: true),
+        Case(id: "native-redir.render-expanded-target",
+             script: "log='download log'; curl https://example.com >& \"$log\"",
+             expect: .exact("curl https://example.com >&'download log'"),
+             renderExternal: true),
+        Case(id: "native-redir.render-metacharacters",
+             script: "curl https://example.com >& 'log; echo extra'",
+             expect: .exact("curl https://example.com >&'log; echo extra'"),
+             renderExternal: true),
+        Case(id: "native-redir.render-close-stderr",
+             script: "curl https://example.com 2>&-",
+             expect: .exact("curl https://example.com 2>&-"),
+             renderExternal: true),
+        Case(id: "native-redir.quoted-target",
+             script: "printf keep > \"$SHELLTEST_TMP/download\"; env echo text >& \"$SHELLTEST_TMP/download log\"; read a < \"$SHELLTEST_TMP/download\"; read b < \"$SHELLTEST_TMP/download log\"; echo \"$a|$b\"",
+             expect: .exact("keep|text\n"),
+             tier: .external),
+        Case(id: "native-redir.close-stderr",
+             script: "n=$(env nosuchshelltestcommand 2>&-); echo \"[$n]\"",
+             expect: .exact("[]\n"),
+             tier: .external),
+
+        Case(id: "native-redir.nested-render-combined",
+             script: #"eval 'curl https://example.com >& "download log"' 2>&-"#,
+             expect: .exact("2>/dev/null curl https://example.com >&'download log'"),
+             renderExternal: true),
+        Case(id: "native-redir.nested-eval-combined",
+             script: #"eval 'env nosuchshelltestcommand >& "$SHELLTEST_TMP/download log"' 2>&-; read line < "$SHELLTEST_TMP/download log"; [[ "$line" == *'command not found'* ]] && echo routed"#,
+             expect: .exact("routed\n"), expectedExit: 0, tier: .external),
+        Case(id: "native-redir.nested-function-combined",
+             script: #"log="$SHELLTEST_TMP/inner log"; f() { env nosuchshelltestcommand >& "$log"; }; f 2> "$SHELLTEST_TMP/outer"; read line < "$log"; [[ "$line" == *'command not found'* ]] && [[ ! -s "$SHELLTEST_TMP/outer" ]] && echo routed"#,
+             expect: .exact("routed\n"), expectedExit: 0, tier: .external),
+        Case(id: "native-redir.nested-duplicate-stderr",
+             script: #"n=$(eval 'env echo hidden >&2' 2>&-); echo "[$n]""#,
+             expect: .exact("[]\n"), expectedExit: 0, tier: .external),
+        Case(id: "native-redir.nested-explicit-close",
+             script: #"n=$(eval 'env nosuchshelltestcommand 2>&-' 2>&1); echo "[$n]""#,
+             expect: .exact("[]\n"), expectedExit: 0, tier: .external),
+        Case(id: "native-redir.nested-stderr-before-stdout",
+             script: #"eval 'env nosuchshelltestcommand > "$SHELLTEST_TMP/inner"' > "$SHELLTEST_TMP/outer" 2>&1; read line < "$SHELLTEST_TMP/outer"; [[ "$line" == *'command not found'* ]] && [[ ! -s "$SHELLTEST_TMP/inner" ]] && echo routed"#,
+             expect: .exact("routed\n"), expectedExit: 0, tier: .external),
+        Case(id: "native-redir.nested-assignment",
+             script: #"eval 'NATIVE_REDIRECT_VALUE=present env printenv NATIVE_REDIRECT_VALUE >& "$SHELLTEST_TMP/log"' 2>&-; read line < "$SHELLTEST_TMP/log"; echo "$line""#,
+             expect: .exact("present\n"), expectedExit: 0, tier: .external),
+        Case(id: "native-redir.nested-expand-once",
+             script: #"target() { echo marker >> "$SHELLTEST_TMP/count"; printf '%s' "$SHELLTEST_TMP/download log"; }; eval 'env nosuchshelltestcommand >& "$(target)"' 2>&-; n=$(cat "$SHELLTEST_TMP/count"); [[ "$n" == marker ]] && echo once"#,
+             expect: .exact("once\n"), expectedExit: 0, tier: .external),
+        Case(id: "native-redir.nested-open-failure",
+             script: #"n=$(eval 'env echo hidden > /definitely/not/here/out' 2>&-); echo "[$n]""#,
+             expect: .exact("[]\n"), expectedExit: 0, tier: .external),
+
+        Case(id: "native-redir.nested-copy-before-stdout",
+             script: #"eval 'cat "$SHELLTEST_TMP/missing-file" 2>&1 > "$SHELLTEST_TMP/inner"' > "$SHELLTEST_TMP/outer"; read line < "$SHELLTEST_TMP/outer"; [[ "$line" == *missing-file* ]] && [[ ! -s "$SHELLTEST_TMP/inner" ]] && echo routed"#,
+             expect: .exact("routed\n"), expectedExit: 0, tier: .external),
+        Case(id: "native-redir.nested-function-copy-before-stdout",
+             script: #"f() { cat "$SHELLTEST_TMP/missing-file" 2>&1 > "$SHELLTEST_TMP/inner"; }; f > "$SHELLTEST_TMP/outer"; read line < "$SHELLTEST_TMP/outer"; [[ "$line" == *missing-file* ]] && [[ ! -s "$SHELLTEST_TMP/inner" ]] && echo routed"#,
+             expect: .exact("routed\n"), expectedExit: 0, tier: .external),
+        Case(id: "native-redir.nested-copy-after-stdout",
+             script: #"eval 'cat "$SHELLTEST_TMP/missing-file" > "$SHELLTEST_TMP/inner" 2>&1' > "$SHELLTEST_TMP/outer"; read line < "$SHELLTEST_TMP/inner"; [[ "$line" == *missing-file* ]] && [[ ! -s "$SHELLTEST_TMP/outer" ]] && echo routed"#,
+             expect: .exact("routed\n"), expectedExit: 0, tier: .external),
+        Case(id: "native-redir.nested-explicit-stdout-file",
+             script: #"eval 'env echo child > "$SHELLTEST_TMP/inner"' > "$SHELLTEST_TMP/outer"; read line < "$SHELLTEST_TMP/inner"; [[ "$line" == child ]] && [[ ! -s "$SHELLTEST_TMP/outer" ]] && echo routed"#,
+             expect: .exact("routed\n"), expectedExit: 0, tier: .external),
+        Case(id: "native-redir.nested-stdout-self-copy",
+             script: #"eval 'env echo child >&1' > "$SHELLTEST_TMP/outer"; read line < "$SHELLTEST_TMP/outer"; [[ "$line" == child ]] && echo routed"#,
+             expect: .exact("routed\n"), expectedExit: 0, tier: .external),
+        Case(id: "native-redir.nested-copy-before-stdout-separate-stderr",
+             script: #"eval 'cat "$SHELLTEST_TMP/missing-file" 2>&1 > "$SHELLTEST_TMP/inner"' > "$SHELLTEST_TMP/outer" 2> "$SHELLTEST_TMP/error"; read line < "$SHELLTEST_TMP/outer"; [[ "$line" == *missing-file* ]] && [[ ! -s "$SHELLTEST_TMP/inner" ]] && [[ ! -s "$SHELLTEST_TMP/error" ]] && echo routed"#,
+             expect: .exact("routed\n"), expectedExit: 0, tier: .external),
+
+        Case(id: "native-redir.nested-unmerged-stderr",
+             script: #"eval 'cat "$SHELLTEST_TMP/missing-file" > "$SHELLTEST_TMP/inner"' > "$SHELLTEST_TMP/outer"; [[ ! -s "$SHELLTEST_TMP/outer" ]] && [[ ! -s "$SHELLTEST_TMP/inner" ]] && echo separated"#,
+             expect: .exact("separated\n"), expectedExit: 0, tier: .external),
+
         // --- Builtin redirections ($SHELLTEST_TMP is a per-case scratch dir) ---
         Case(id: "redir.builtin-out",
              script: "X=1; echo $X > \"$SHELLTEST_TMP/out1.txt\"; read y < \"$SHELLTEST_TMP/out1.txt\"; echo \"got:$y\"",
@@ -640,6 +797,178 @@ nonisolated enum ShellConformanceTest {
         Case(id: "ext.background-assignment-env",
              script: "FOO_BGTEST=xyz123 env & wait",
              expect: .contains("xyz123"),
+             tier: .external),
+        Case(id: "git-checkout.deleted-file-from-index",
+             script: #"""
+             d=$(mktemp -d)
+             git init "$d/src" >/dev/null
+             mkdir "$d/src/sub"
+             echo root >"$d/src/file"
+             echo staged >"$d/src/sub/file"
+             git -C "$d/src" add file sub/file
+             echo local >"$d/src/file"
+             rm "$d/src/sub/file"
+             git -C "$d/src/sub" checkout file >/dev/null
+             rc=$?
+             cat "$d/src/sub/file" "$d/src/file"
+             rm -rf "$d"
+             (exit "$rc")
+             """#,
+             expect: .exact("staged\nlocal\n"),
+             expectedExit: 0,
+             tier: .external),
+        Case(id: "git-checkout.retains-cached-removal",
+             script: #"""
+             d=$(mktemp -d)
+             git init "$d/src" >/dev/null
+             git -C "$d/src" config user.name shelltest
+             git -C "$d/src" config user.email shelltest@example.invalid
+             echo kept >"$d/src/keep"
+             echo tracked >"$d/src/file"
+             git -C "$d/src" add keep file
+             git -C "$d/src" commit -m initial >/dev/null
+             git -C "$d/src" rm --cached keep >/dev/null
+             rm "$d/src/file"
+             git -C "$d/src" checkout -- . >/dev/null
+             rc=$?
+             cat "$d/src/keep" "$d/src/file"
+             rm -rf "$d"
+             (exit "$rc")
+             """#,
+             expect: .exact("kept\ntracked\n"),
+             expectedExit: 0,
+             tier: .external),
+        Case(id: "git-checkout.literal-working-directory",
+             script: #"""
+             d=$(mktemp -d)
+             git init "$d/src" >/dev/null
+             mkdir "$d/src/a*" "$d/src/abc"
+             echo staged >"$d/src/a*/file"
+             echo sibling >"$d/src/abc/file"
+             git -C "$d/src" add "a*/file" abc/file
+             echo edited >"$d/src/abc/file"
+             rm "$d/src/a*/file"
+             git -C "$d/src/a*" checkout 'f*' >/dev/null
+             rc=$?
+             cat "$d/src/a*/file" "$d/src/abc/file"
+             rm -rf "$d"
+             (exit "$rc")
+             """#,
+             expect: .exact("staged\nedited\n"),
+             expectedExit: 0,
+             tier: .external),
+        Case(id: "git-checkout.missing-hash-path",
+             script: #"""
+             d=$(mktemp -d)
+             git init "$d/src" >/dev/null
+             echo original >"$d/src/file"
+             echo tracked >"$d/src/#tracked"
+             git -C "$d/src" add file '#tracked'
+             echo edited >"$d/src/file"
+             rm "$d/src/#tracked"
+             git -C "$d/src" checkout -- file '#missing' >/dev/null 2>&1
+             rc=$?
+             cat "$d/src/file"
+             git -C "$d/src" checkout -- '#tracked' >/dev/null
+             cat "$d/src/#tracked" "$d/src/file"
+             rm -rf "$d"
+             (exit "$rc")
+             """#,
+             expect: .exact("edited\ntracked\nedited\n"),
+             expectedExit: 1,
+             tier: .external),
+        Case(id: "git-checkout.directory-under-literal-wildcard",
+             script: #"""
+             d=$(mktemp -d)
+             git init "$d/src" >/dev/null
+             mkdir -p "$d/src/a*/sub/deep" "$d/src/abc/sub"
+             echo staged >"$d/src/a*/sub/deep/file"
+             echo sibling >"$d/src/abc/sub/file"
+             git -C "$d/src" add "a*/sub/deep/file" abc/sub/file
+             echo edited >"$d/src/abc/sub/file"
+             rm -rf "$d/src/a*/sub"
+             git -C "$d/src/a*" checkout -- sub >/dev/null
+             rc=$?
+             cat "$d/src/a*/sub/deep/file" "$d/src/abc/sub/file"
+             rm -rf "$d"
+             (exit "$rc")
+             """#,
+             expect: .exact("staged\nedited\n"),
+             expectedExit: 0,
+             tier: .external),
+        Case(id: "git-checkout.missing-whitespace-path",
+             script: #"""
+             d=$(mktemp -d)
+             git init "$d/src" >/dev/null
+             echo original >"$d/src/file"
+             git -C "$d/src" add file
+             echo edited >"$d/src/file"
+             git -C "$d/src" checkout -- file ' ' >/dev/null 2>&1
+             rc=$?
+             cat "$d/src/file"
+             rm -rf "$d"
+             (exit "$rc")
+             """#,
+             expect: .exact("edited\n"),
+             expectedExit: 1,
+             tier: .external),
+        Case(id: "git-checkout.revision-overlay",
+             script: #"""
+             d=$(mktemp -d)
+             git init "$d/src" >/dev/null
+             git -C "$d/src" config user.name shelltest
+             git -C "$d/src" config user.email shelltest@example.invalid
+             echo older >"$d/src/file"
+             git -C "$d/src" add file
+             git -C "$d/src" commit -m initial >/dev/null
+             echo newer >"$d/src/file"
+             echo introduced >"$d/src/extra"
+             git -C "$d/src" add file extra
+             git -C "$d/src" commit -m second >/dev/null
+             echo staged >"$d/src/extra"
+             git -C "$d/src" add extra
+             echo local >"$d/src/extra"
+             git -C "$d/src" checkout HEAD~1 -- . >/dev/null
+             rc=$?
+             cat "$d/src/file" "$d/src/extra"
+             rm "$d/src/file" "$d/src/extra"
+             git -C "$d/src" checkout -- file extra >/dev/null
+             cat "$d/src/file" "$d/src/extra"
+             rm -rf "$d"
+             (exit "$rc")
+             """#,
+             expect: .exact("older\nlocal\nolder\nstaged\n"),
+             expectedExit: 0,
+             tier: .external),
+        Case(id: "git-checkout.protects-unmerged-paths",
+             script: #"""
+             d=$(mktemp -d)
+             git init -b main "$d/src" >/dev/null
+             git -C "$d/src" config user.name shelltest
+             git -C "$d/src" config user.email shelltest@example.invalid
+             echo base >"$d/src/conflict"
+             echo tracked >"$d/src/file"
+             git -C "$d/src" add conflict file
+             git -C "$d/src" commit -m initial >/dev/null
+             git -C "$d/src" checkout -b other >/dev/null 2>&1
+             echo other >"$d/src/conflict"
+             git -C "$d/src" add conflict
+             git -C "$d/src" commit -m other >/dev/null
+             git -C "$d/src" checkout main >/dev/null 2>&1
+             echo main >"$d/src/conflict"
+             git -C "$d/src" add conflict
+             git -C "$d/src" commit -m main >/dev/null
+             git -C "$d/src" merge other >/dev/null 2>&1
+             echo resolved >"$d/src/conflict"
+             echo edited >"$d/src/file"
+             git -C "$d/src" checkout -- . >/dev/null 2>&1
+             rc=$?
+             cat "$d/src/conflict" "$d/src/file"
+             rm -rf "$d"
+             (exit "$rc")
+             """#,
+             expect: .exact("resolved\nedited\n"),
+             expectedExit: 1,
              tier: .external),
         Case(id: "git-pipeline.clone-stdout-clean",
              script: "d=$(mktemp -d); git init \"$d/src\" >/dev/null; git -C \"$d/src\" config user.name shelltest; git -C \"$d/src\" config user.email shelltest@example.invalid; echo seed >\"$d/src/seed\"; git -C \"$d/src\" add seed; git -C \"$d/src\" commit -m seed >/dev/null; n=$(git clone --progress \"$d/src\" \"$d/dst\" | wc -c); rm -rf \"$d\"; echo \"$n\"",

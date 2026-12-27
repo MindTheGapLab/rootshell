@@ -587,7 +587,13 @@ final class MoshSession: TerminalSession {
             // 2. Send resize to correct size (another SIGWINCH, shell redraws at correct size)
             //
             // This ensures the shell sends complete screen content, not just diffs.
-            let currentSize = pendingResize ?? pty.windowSize
+            let requestedSize = pendingResize ?? pty.windowSize
+            // Jiggle and wait on the size sendResize actually sends, or an oversized grid
+            // times out both acks and can collapse the jiggle into the final size.
+            let clamped = HostMessage.clampedResize(width: UInt32(requestedSize.cols), height: UInt32(requestedSize.rows))
+            var currentSize = requestedSize
+            currentSize.cols = UInt16(clamped.width)
+            currentSize.rows = UInt16(clamped.height)
             do {
                 // Send resize jiggle to trigger SIGWINCH on the server.
                 // Use requestRepaint: false to avoid premature repaints with garbage state.
@@ -640,7 +646,7 @@ final class MoshSession: TerminalSession {
                     Self.logger.warning("Resume final resize ack timed out (\(currentSize.cols)x\(currentSize.rows))")
                 }
 
-                lastSentResize = currentSize
+                lastSentResize = requestedSize
                 self.pendingResize = nil
                 Self.logger.info("Sent final resize after resume: \(currentSize.cols)x\(currentSize.rows)")
 
@@ -1477,7 +1483,7 @@ final class MoshSession: TerminalSession {
             // Check if cancelled (sleep swallows CancellationError with try?)
             guard !Task.isCancelled else { return }
             guard self.isRunning else { return }
-            guard self.stateSync?.isNetworkBannerVisible() == true else { return }
+            guard self.stateSync?.isContactLost() == true else { return }
 
             // Force reconnect even if transport thinks it's connected.
             transport.requestImmediateReconnect(reason: "foreground_banner", force: true)
@@ -1521,8 +1527,8 @@ final class MoshSession: TerminalSession {
             return false
         }
 
-        if let stateSync = stateSync, !stateSync.isNetworkBannerVisible() {
-            Self.logger.debug("Roam banner not visible - skipping STUN refresh")
+        if let stateSync = stateSync, !stateSync.isContactLost() {
+            Self.logger.debug("Contact not lost - skipping STUN refresh")
             return false
         }
 
@@ -1603,7 +1609,7 @@ final class MoshSession: TerminalSession {
                 }
 
                 if let stateSync = strongSelf.stateSync {
-                    if !stateSync.isNetworkBannerVisible() {
+                    if !stateSync.isContactLost() {
                         continue
                     }
                 } else {
@@ -1840,8 +1846,8 @@ extension MoshSession: MoshStateSync.Delegate {
         // Defense-in-depth: MoshStateSync already gates this call on banner visibility,
         // but we check again here to guard against future refactoring that might
         // call this method from other code paths.
-        guard sync.isNetworkBannerVisible() else {
-            Self.logger.info("Roam banner not visible - skipping hole-punch")
+        guard sync.isContactLost() else {
+            Self.logger.info("Contact not lost - skipping hole-punch")
             return false
         }
 
@@ -2061,7 +2067,7 @@ extension MoshSession: UDPHolePuncher.Delegate {
 
     func holePuncherShouldRefresh(_ puncher: UDPHolePuncher) -> Bool {
         // Only refresh when the roam banner is visible (connection has issues)
-        guard let stateSync = stateSync, stateSync.isNetworkBannerVisible() else {
+        guard let stateSync = stateSync, stateSync.isContactLost() else {
             return false
         }
         return true

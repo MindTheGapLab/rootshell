@@ -9,10 +9,14 @@ protocol TerminalResponsePipelineHost: AnyObject {
     var terminalResponseReadQueue: DispatchQueue { get }
     var terminalResponseTmuxGatewayOwnerKey: Int { get }
     var terminalResponseHasTmuxController: Bool { get }
+    /// The session was given the bytes of a key typed at `sentBefore`, and of
+    /// all keys before it. Not for sessions that take the stamp themselves.
+    func terminalResponseDidSendTypedInput(sentBefore: UInt64)
 }
 
 extension TerminalResponsePipelineHost {
     var terminalResponseReceiptTracker: TerminalResponseReceiptTracker? { nil }
+    func terminalResponseDidSendTypedInput(sentBefore: UInt64) {}
 }
 
 /// Tracks response-pipe byte offsets and prediction timestamps so a receipt
@@ -193,14 +197,18 @@ final class TerminalResponsePipeline {
         }
         #endif
         let directWrite: (@Sendable (Data, UInt64?) -> Void)?
-        if let citadel = session as? CitadelSSHSession {
+        if let citadel = session as? CitadelSSHSession, citadel.usesPTY {
             directWrite = citadel.makeNonisolatedResponseInputSink()
             if sessionFastWrite == nil {
                 sessionFastWrite = citadel.makeNonisolatedInputSink()
             }
         } else if let trzsz = session as? TrzszSession {
             let sink = trzsz.makeNonisolatedInputSink()
-            directWrite = { data, _ in sink(data) }
+            directWrite = { [weak self] data, receiptSentBefore in
+                sink(data)
+                guard let receiptSentBefore else { return }
+                Task { @MainActor in self?.host?.terminalResponseDidSendTypedInput(sentBefore: receiptSentBefore) }
+            }
             if sessionFastWrite == nil {
                 sessionFastWrite = sink
             }
@@ -317,8 +325,10 @@ final class TerminalResponsePipeline {
 
         if let pane = session as? HerdrPaneSession {
             pane.sendResponse(data)
+            if let receiptSentBefore { host.terminalResponseDidSendTypedInput(sentBefore: receiptSentBefore) }
         } else if let pane = session as? HerdrCorePaneSession {
             pane.sendResponse(data)
+            if let receiptSentBefore { host.terminalResponseDidSendTypedInput(sentBefore: receiptSentBefore) }
         } else if let pane = session as? RexPaneSession {
             pane.sendResponse(data)
         } else if let ssh = session as? CitadelSSHSession {
@@ -334,6 +344,7 @@ final class TerminalResponsePipeline {
             }
             #endif
             session.sendInput(data)
+            if let receiptSentBefore { host.terminalResponseDidSendTypedInput(sentBefore: receiptSentBefore) }
         }
     }
 

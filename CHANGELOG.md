@@ -3,6 +3,252 @@
 All notable changes to the rootshell app for iPhone, iPad, Vision Pro, and Mac, newest first.
 Versions are listed as `release-build`, matching the version shown in Settings, About.
 
+## 1.0.22-202 - December 26, 2026
+
+### Reconnecting
+
+- **tmux control mode** tabs over plain SSH no longer freeze or close when you return to the app.
+- **Rex and Rootplex** tabs over plain SSH no longer get stuck on Waiting or Reconnecting after a network change or a return to the app.
+- **tssh** recovers almost immediately when you return to the app or change networks, even through jump hosts. In our tests, a tmux tab came back in 0.2 seconds instead of 4, and switching networks took 0.5 seconds instead of about 3. No server update needed.
+- **Tailscale** sessions in **rootshell Only** mode come back almost immediately after your iPhone or iPad wakes up. This could previously take 15 seconds or more.
+- Slow connections get more time before rootshell redials. When automatic retries stop, the status pill at the top shows a **Reconnect** button.
+
+### Pane Swipes
+
+- **Swipes switch tabs by default.** To move between split panes, choose **Panes** in Settings > Terminal > Swipe Gestures.
+- Pane swipes follow your finger. A small map shows which pane will get focus. Let go early to spring back. If you’re zoomed in, the next pane stays zoomed.
+- Hold **Shift** on a hardware keyboard during a pane swipe to switch tabs instead.
+
+### VPN Widgets on iPhone and iPad
+
+- The redesigned widgets have a single **power button** and come in new Lock Screen sizes. The medium widget also shows uptime, data usage, and the route.
+- Turn **Tailscale** on or off from the widget or Control Center in both **Whole Device** and **rootshell Only** modes.
+- An active VPN no longer shows as disconnected after ten minutes with the app closed. The widget shows when a connection fails. Tap while connecting to cancel.
+
+### ssh and scp in the iOS Local Shell
+
+- `ssh` and `scp` work in pipes, redirects, and `$(...)`. For example, `ssh host cmd > file` now writes the file **on your device**. Previously, the whole line ran on the server.
+- These commands **can’t prompt** in pipes, redirects, or `$(...)`. They need a trusted host and a key or password that works without Face ID or touch.
+- `ssh` returns the remote exit status, so `&&` and `||` work.
+- Added support for `-N`, `-D`, `-T`, `-n`, `-4`, `-6`, `-G`, `-Q`, `-V`, options after the host, and `ssh://` and `scp://` addresses.
+- `scp -l` now limits transfer speed in Kbit/s. Interrupted transfers report an error.
+- **Unsupported options** such as `ServerAliveInterval` and `StrictHostKeyChecking=no` now stop the command with an error. This also applies to `mosh` and `tssh`.
+- `scp` and `croc` resolve relative paths correctly after `cd`. The `~` shortcut works in `scp`, `croc`, `imgcat`, `git`, and `rex cp`.
+
+### YubiKey
+
+- **PIV keys** set to **Every Use** now ask for the PIN every time.
+- Saved passwords are no longer offered in security key PIN fields.
+
+### File Manager Keyboard Shortcuts
+
+- **Left Arrow** goes to the enclosing folder and **Right Arrow** opens the selected folder. Page Up, Page Down, Home, and End work, and folders remember your place.
+- **Shift-Tab** now switches panes instead of going up a folder.
+
+### Rex and Rootplex
+
+- **Auto-hide Server Tab** in Settings > Multiplexers > rootplex & Rex hides the server’s own tab while its sessions are open. It’s off by default.
+- **Font sizes** set by pinching are kept when you relaunch the app.
+- **Key bindings** can use the mouse wheel or trackpad with a modifier held down and can change font size. Thanks to @unphased.
+
+### Multiplexer Settings
+
+- **Settings > Multiplexers** is now one short list. Each multiplexer has its own page for discovery, auto-start, and control mode, and longer explanations moved to **Multiplexer Tips**.
+- A **herdr** or **zmx** session name that can’t be used for auto-start now shows a warning. Previously, the default name was used without telling you.
+
+### Text Size
+
+- **Pinch zoom** is faster in Claude Code and other apps that use fallback fonts. It keeps your place in scrollback and no longer scrolls or hides the keyboard.
+
+### Screen Sharing
+
+- Fixed an issue that sometimes shrank the remote screen to a tiny image in **High Performance** mode with **Match Client**.
+- **Tight encoding** draws faster and shows the correct colors in gradients.
+- Video recovers better from lost packets. Thanks to @zipleen and @Kh05ifr4nD.
+
+### Touch Keyboard
+
+- **Neon Grid** is a live scene that reacts to typing. Adjust it with the **Neon Brightness** slider. **Beige Box** has 3D keys.
+- **Ctrl, Alt, and Command** on the keyboard toolbar now work with letters typed on Chinese keyboards such as Pinyin. The shortcut is sent when you commit the letter. Thanks to @feiyehua.
+
+### Other Changes
+
+- Fixed a **Neovim** crash in the iOS Local Shell with plugins that use background threads.
+- Where required by law, including in California starting January 1, 2027, the **App Store** version asks Apple for your age range at launch. You may see Apple’s prompt. The app discards the answer and all features stay the same.
+
+## 1.0.22-201 - December 23, 2026
+
+### iOS Local Shell
+
+- **Neovim 0.13** is built in on iPhone and iPad. Run `nvim`. It has Lua, highlighting for 30 languages, and the same language servers as Helix and Vim.
+- Neovim config goes in `~/.config/nvim`, and **LazyVim** works. Plugins that need FFI, native modules, or desktop programs don’t. Plugins can read the app’s data, so only install ones you trust. See the [Neovim setup guide](https://github.com/kitknox/rootshell/blob/main/docs/neovim.md).
+- A command **waiting for input** or running `tail -f` no longer holds up other tabs. Ctrl-C stops `awk` and `sed` loops.
+- In **scripts**, Ctrl-D ends input and big pastes no longer freeze the app. Redirects apply in the order written, and `>&` accepts names with spaces.
+- `git clone -b` accepts tags. `--filter=blob:none` is accepted but downloads everything.
+
+### Background Effects
+
+- **Solar** is a realistic sky and sea with seabirds and a humpback whale. It follows the real weather at your location or a chosen city. Text now runs over the water unless you turn on **Reserve Space for Ocean**.
+- **Aquarium** has new fish, corals, and plants, and opens on one of six reefs each launch.
+- **Jellyfish** has five species in 3D, a Species picker, and a Natural color mode.
+- **Butterflies** has seven real species that steer around text and land on a wildflower. **Field Guide** shows their natural colors.
+- The **Key Repeat** hands in Settings are rebuilt in 3D.
+
+### Slow and Unstable Connections
+
+- **Typed text** no longer keeps disappearing on slow, lossy links in SSH, tssh, tmux, herdr, and Rex panes.
+- **tssh** now keeps what you type while the server is out of reach and sends it on reconnect. To go back, turn on **Discard Input While Offline**.
+- **Connection banners** no longer flicker, and Mosh’s shows sooner. Brief gaps no longer make tssh redraw the screen.
+
+### Text Size and Selection
+
+- **Pinch zoom** is smooth instead of jumping whole points. Font size keys step by 5%.
+- **Selection handles** and the Copy menu follow the selection as the screen scrolls or changes, and go away with it. Typing clears the selection.
+
+### Rex, Rootplex, and Splits
+
+- The **session picker** also lists servers saved with `hosts add` whose socket is on the machine you’re connected to. Reconnecting returns to the same server.
+- **Keyboard focus** follows the server’s focused pane within a tab, so Lua key actions can move it.
+- In every kind of tab, **moving between splits** no longer misses or skips a pane in nested layouts.
+
+### YubiKey and Keys
+
+- **YubiKey** has its own row in Settings > Connections, with a new status card and keys grouped by YubiKey.
+- **Prompts** draw and name your key and say whether they want the PIV or FIDO2 PIN. A wrong PIV PIN on a plugged-in YubiKey can be retried.
+- **SSH and GPG keys** share one badge style. Hybrid keys show both algorithms.
+
+### AI Agent
+
+- **Claude Opus 5.6 and Sonnet 5.6** replace 5.5. On Bedrock outside the US and Canada they use AWS’s global profile, so requests that stayed in the EU, Japan, or Australia may now be processed in any region.
+- The **temperature slider** works for custom providers and is gone where models ignore it.
+
+### Settings
+
+- **Screen Sharing** is reorganized into Pointer, Gestures, and Keyboard pages, with a table of what each gesture does. Your settings are unchanged.
+- On **iPhone Duo**, every level of Settings has a Close or Done button, except screens with their own Save or Cancel.
+- A one-time tip shows that holding the **hide keyboard key** keeps the keyboard hidden.
+- **Show Remote Ports** now comes up in Settings search.
+
+### Mac
+
+- In the **direct download** version, **Install on Quit** checks right away and downloads in the background without asking. Settings says if an update needs a newer macOS. Thanks to @jvanderen1.
+- With 10 or more **idle local tabs**, CPU use fell by about half in testing. Thanks to @jvanderen1.
+
+## 1.0.20-200 - December 21, 2026
+
+### Saved Passwords and Face ID
+
+- Fixed **repeated Face ID prompts** at launch and when returning to the app with a saved SSH password that requires Face ID. Finding your saved passwords no longer asks for authentication.
+- The **saved password list** is kept if the Keychain can’t be read.
+
+### YubiKey
+
+Please read this section if you made post-quantum keys in build 199.
+
+- **ML-DSA-87 + P-384 keys** now require YubiKey firmware 5.4.3 or later. On older firmware, including YubiKey 4, changing PIV data stored ahead of a key this large can crash the YubiKey’s PIV app and lose data. **Generate recommended SSH key set** creates only a P-384 key there.
+- If you already made one on **older firmware**, use this build, not 199, to delete or replace it. It now removes the parts in a safe order.
+- Post-quantum keys that other tools stored without a PIN can be deleted or replaced.
+
+### Stalled Connections
+
+- Panes now say when they are **waiting for or reconnecting to** tmux, herdr, herdr-core, Rex, or Rootplex. Remote panes show **No network connection** as soon as the device goes offline. Healthy connections stay quiet.
+- Returning to the app retries right away instead of waiting out an earlier delay. **Rex and Rootplex** also retry when the network comes back.
+- **tssh** no longer misses a disconnect or exit that arrives while the app is resuming, and its banner stays until the server answers. tssh sessions started from the local shell now pause and resume with the app.
+
+### herdr and tmux
+
+- Two gateways attached to the same **herdr** session in one window no longer show every tab twice. One stays attached and the other returns to its shell.
+- Closing the window that started a **tmux control mode** session now closes its tabs in other windows, which could crash if opened. The session keeps running on the server.
+
+### Language Servers on iPhone and iPad
+
+- **Swift and Rust** files are checked with the rest of their module or crate, so names from other files are no longer reported as missing. A note says when a file can only be partly checked.
+- **TypeScript** servers no longer stop after 15 idle minutes or 32 MB of output. In the file manager’s editor, the three most recently used tabs keep a server running and others restart when you return.
+- Fixed Rust error positions, clang notes shown as errors, and warnings on `tsconfig` comments and online JSON schemas. Developer tools can open read-only files.
+
+### iOS Local Shell
+
+- `sort` no longer duplicates data in some files without a final newline. `grep` no longer misses some matches with `-w`, `-o`, or color.
+- Fixed crashes in `awk`, `grep`, `tail -r`, `tr`, `diff`, `xargs`, `gzip`, `uncompress`, and `alias`, and leaks in `awk`, `tail`, `gzip`, and `xargs`.
+- Piping `xz` into another `xz` command no longer crashes or hangs, and `xz` no longer leaves files open.
+- **jq 1.8.2** includes security fixes.
+
+### Performance
+
+- Connecting, editing profiles, and iCloud sync no longer hold up the app while saved credentials are checked for **VPN profiles**.
+
+### Other Fixes
+
+- In the **direct download** version for Mac, an invalid visor hotkey value no longer crashes every launch.
+- An **MCP approval prompt** answered in one window closes in all of them. Answering twice no longer crashes. Prompts also close when they time out or the client disconnects.
+- Cloud, Tailscale, and managed certificate **sign-in pages** open over the window you are using.
+- **croc** limits how far received data can expand, so a malicious relay or peer can’t use up memory.
+- Invalid ports in `ssh`, `sftp`, and `ssh-copy-id` commands show an error. **SSH config import** skips them with a warning.
+- Fixed crashes when switching headsets during dictation or voice chat, during multi-step SSH login in Files, when moving a tab with a banner showing, and when closing a local tab as its command ends.
+- Fixed crashes when copying files with very old dates over SFTP, taking voice agent screenshots while locked, opening the cursor effect gallery with Reduce Motion, rotating with the Steampunk keyboard, and using very large `git grep` and `git blame` values.
+
+## 1.0.20-199 - December 21, 2026
+
+### Post-Quantum SSH Keys on YubiKey
+
+- **Generate recommended SSH key set** now supports post-quantum SSH on YubiKey 4 and 5. It pairs hardware P-384 with ML-DSA-87. Firmware 5.7 also supports Ed25519 paired with ML-DSA-44.
+- On **firmware 6**, the set pairs hardware ML-DSA-44 with Ed25519. A separate P-384 key works with older servers.
+- rootshell creates the second signature in memory using a seed sealed on the YubiKey and protected by your PIN.
+- Import **yubikey-agent 0.2** keys from **Keys on YubiKey** without resetting the device. Turn on yubikey-agent compatibility in **New Key** to use a new key in both apps.
+
+### Language Servers on iPhone and iPad
+
+- The **file manager’s editor** now uses the same language servers as Helix and Vim. Open the `</>` menu for Completion, Quick Help, Go to Definition, References, Rename, and Format.
+- A **6 MB editor package** adds Zig, shell, Lua, Ruby, TOML, HTML, CSS, JSON, and YAML alongside TypeScript, C/C++, Python, Go, Swift, and Rust.
+
+### Rex and Rootplex
+
+- rootshell supports **API revisions 31 through 57** of Rex and Rootplex.
+- **Browse Files in Split** opens the server’s files beside the current pane. You can now drop folders to upload them. Pasted text arrives in a single paste.
+- You once again have **one minute** to undo closing a pane, window, or session.
+
+### iPhone Duo and Floating Panes
+
+- On the **iPhone Duo front display**, sheet buttons and actions for the floating tab sidebar appear in the side rail. Switching tabs shows a small pill below the camera.
+- **Floating panes** have a simpler title bar with Minimize, a menu that includes Dock Pane, and Close. You can keep using Wide View with floating panes open.
+
+### Keyboard on iPhone and iPad
+
+- In **full-screen apps**, swipe down to hide the keyboard and tap to bring it back. To disable the gesture, turn off **Hide Keyboard in Full-Screen Apps**.
+- **Letter Prediction** works on every layout with a system dictionary. Thanks to @o-borovets.
+
+### iOS Local Shell
+
+- **Git** now handles options, paths, and revisions like standard Git, with matching output and exit codes. New commands include `restore`, `grep`, `ls-tree`, and `merge-base`.
+- Fixed cases where **Git could lose work** when stashing a single path, merging over an untracked file, or cleaning a folder containing ignored files.
+- Tabs share **one command history**. Esc no longer swallows subsequent keystrokes, and `printf` writes octal and hex escapes as raw bytes.
+- In lists joined by `;`, `&&`, or `||`, each **command substitution** (`$(...)`) runs with its own command. Large output no longer hangs the shell, and Ctrl-C stops the entire line.
+- Runaway recursion stops with an error. Long pastes are much faster, and running `git` from an rc file no longer freezes the shell.
+- Fixed crashes in `printf`, `sleep`, `shift`, arithmetic, `git`, `mtr`, `croc`, `nc`, `wol`, `ping`, `telnet`, `rf`, and rc files.
+
+### Software Updates on Mac
+
+- In the **direct download** version, go to Settings > General > Software Updates to choose **Off**, **Notify Me**, or **Install on Quit** and set how often to check for updates. Thanks to @jvanderen1.
+
+### SSH and Mosh
+
+- **SFTP, scp, tunnels, and Merry** can use a saved password on hosts that only allow keyboard-interactive authentication. Merry also displays SSH challenge prompts.
+- rootshell no longer automatically saves passwords entered at a terminal `ssh` prompt. Deleted passwords stay deleted.
+- SSH reads attached option values such as `-p2222` the same way OpenSSH does. Concurrent agent signing requests no longer hang.
+- **Mosh** drops forged packets, oversized resize requests, and updates it can’t decode.
+
+### Security
+
+- A crafted backup can no longer modify files outside the fonts folder. Transfers using **scp wildcards** and drag-and-drop stay within the destination folder.
+- `rf` quotes the path it passes to your editor. **Sanitized HAR exports** now also redact API keys, tokens, and credentials in URLs.
+
+### Other Fixes
+
+- **Clipboard history and scrollback** survive temporary Keychain outages. On Mac, quitting saves the latest scrollback.
+- Large JSON bodies in **HTTP Capture** and relative server paths in the file manager no longer freeze the app.
+- Fixed crashes involving empty theme names, nested `.promptrc.toml` files, malformed SSH, YubiKey, and GPG data, and kubeconfig CA bundles.
+- Fixed crashes involving tmux, zellij, and herdr output, mouse reports, MCP requests, Mosh ports, Ctrl with accented letters, and voice playback.
+
 ## 1.0.20-198 - December 19, 2026
 
 ### iOS Local Shell Developer Tools

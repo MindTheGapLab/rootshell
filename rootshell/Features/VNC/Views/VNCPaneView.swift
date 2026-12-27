@@ -386,7 +386,6 @@ final class VNCPaneView: SplitPaneView, ObservableObject {
     private var tabSwipePanGesture: RemoteScreenNavigationPan?
     private var activeAppTabSwipeDirection: SwipeDirection?
     private var activeAppTabSwipeAccepted = false
-    private var activePaneCycle: (direction: SwipeDirection, preset: SwipeGesturePreset)?
 
     init(config: VNCConnectionConfig, windowId: String, uuid: UUID = UUID()) {
         self.config = config
@@ -1511,15 +1510,9 @@ extension VNCPaneView: UIGestureRecognizerDelegate {
         let direction: SwipeDirection = x < 0 ? .left : .right
         guard !pan.yieldsToRemoteSwipe(direction) else { return false }
         let binding = SwipeGestureManager.shared.binding(for: direction, area: swipeStartArea(of: pan))
-        activePaneCycle = nil
-        guard let preset = appTabPreset(for: binding) else {
-            // Multi-pane tab with a pane preset: fire on release.
-            guard case .preset(let panePreset) = binding, panePreset.isPaneCycle else { return false }
-            activePaneCycle = (direction, panePreset)
-            return true
-        }
-
-        guard UIDevice.current.userInterfaceIdiom == .phone,
+        // Tabs swipe on iPhone only; panes, and tabs with Shift, also on iPad.
+        guard let preset = interactivePreset(for: binding),
+              preset.isPaneCycle || swipesTabsWithShift || UIDevice.current.userInterfaceIdiom == .phone,
               requestAppTabSwipeBegin(direction: direction, velocityX: velocity.x, preset: preset) else {
             activeAppTabSwipeDirection = nil
             activeAppTabSwipeAccepted = false
@@ -1543,21 +1536,6 @@ extension VNCPaneView: UIGestureRecognizerDelegate {
     /// Same math as the terminal's `handleAppTabSwipePan` so the swipe
     /// feels identical across pane types.
     @objc private func handleAppTabSwipePan(_ gesture: UIPanGestureRecognizer) {
-        if let paneCycle = activePaneCycle {
-            switch gesture.state {
-            case .ended:
-                activePaneCycle = nil
-                finishPaneCycleSwipe(paneCycle.preset, direction: paneCycle.direction,
-                                     translationX: gesture.translation(in: self).x,
-                                     velocityX: gesture.velocity(in: self).x)
-            case .cancelled, .failed:
-                activePaneCycle = nil
-            default:
-                break
-            }
-            return
-        }
-
         let direction: SwipeDirection
         if let active = activeAppTabSwipeDirection {
             direction = active
@@ -1924,10 +1902,7 @@ struct VNCPaneTheme {
         )
     }
 
-    /// Shared glass-tint formula for all VNC chrome (rootshell's overlay
-    /// cards and the package's residual chrome). Clear glass has no contrast
-    /// floor of its own, so the tint carries both the theme's color identity
-    /// and the legibility guarantee over arbitrary remote desktops.
+    /// Shared tint for remote-screen chrome that uses clear glass.
     static func glassTint(background: Color?, fallbackScheme: ColorScheme) -> Color {
         let base = background ?? (fallbackScheme == .dark ? Color.black : Color.white)
         return base.opacity(0.45)
@@ -2136,9 +2111,7 @@ struct VNCConnectingCard: View {
     }
 }
 
-/// A compact, centered glass panel over a softly dimmed desktop. Keeping the
-/// scrim translucent is important: Liquid Glass can pick up the remote
-/// desktop's color and depth instead of reading as an opaque gray dialog.
+/// A centered KVM or VNC dialog over a softly dimmed desktop.
 struct VNCOverlayCard<Icon: View, Content: View>: View {
     let title: String
     let subtitle: String
@@ -2147,13 +2120,6 @@ struct VNCOverlayCard<Icon: View, Content: View>: View {
 
     @Environment(\.vncPaneTheme) private var paneTheme
     @Environment(\.colorScheme) private var colorScheme
-
-    private var glassTint: Color {
-        VNCPaneTheme.glassTint(
-            background: paneTheme?.background,
-            fallbackScheme: colorScheme
-        )
-    }
 
     /// Below this pane height (a Duo outer display, a short split, or any
     /// phone with the keyboard up) the card tightens its chrome.
@@ -2207,7 +2173,7 @@ struct VNCOverlayCard<Icon: View, Content: View>: View {
         .padding(.horizontal, compact ? 18 : 24)
         .padding(.vertical, compact ? 16 : 22)
         .frame(maxWidth: 420)
-        .vncOverlayGlassBackground(tint: glassTint)
+        .vncOverlayBackground(themeColor: paneTheme?.background, scheme: colorScheme)
         .padding(compact ? 12 : 24)
     }
 }
@@ -2520,20 +2486,23 @@ struct VNCConnectionFailureCard: View {
 }
 
 private extension View {
-    /// Native Liquid Glass on current OS releases and a material fallback on
-    /// platforms where the glass API is unavailable. `.clear` rather than
-    /// `.regular`: the regular variant's frost renders as an opaque gray slab
-    /// over the pane's black launch backdrop, where clear glass stays
-    /// see-through and picks up the desktop once frames arrive. The tint
-    /// supplies the theme's color identity and the text-contrast floor.
     @ViewBuilder
-    func vncOverlayGlassBackground(tint: Color) -> some View {
+    func vncOverlayBackground(themeColor: Color?, scheme: ColorScheme) -> some View {
         let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
 
-        #if os(visionOS)
+        #if targetEnvironment(macCatalyst)
+        // Clear glass over the black launch screen can leave dark labels on
+        // gray. Keep the dialog opaque even when the theme has transparency.
+        self.background {
+            shape.fill(Color(uiColor: .systemBackground))
+                .overlay { shape.fill(themeColor ?? .clear) }
+                .overlay { shape.strokeBorder(Color.primary.opacity(0.15), lineWidth: 1) }
+        }
+        #elseif os(visionOS)
         self.background(.regularMaterial, in: shape)
         #else
         if #available(iOS 26.0, macOS 26.0, *) {
+            let tint = VNCPaneTheme.glassTint(background: themeColor, fallbackScheme: scheme)
             self.glassEffect(.clear.tint(tint), in: shape)
         } else {
             self.background(.ultraThinMaterial, in: shape)

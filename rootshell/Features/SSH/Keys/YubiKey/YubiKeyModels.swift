@@ -12,7 +12,7 @@ import YubiKit
 
 // MARK: - FormFactor Display Names
 
-extension FormFactor {
+nonisolated extension FormFactor {
     /// User-friendly display name for the YubiKey form factor
     var displayName: String {
         switch self {
@@ -28,10 +28,38 @@ extension FormFactor {
         }
     }
 
+    /// The body to draw. There is no model of the 5Ci or the Bio keys.
+    var keyShape: SecurityKeyShape {
+        switch self {
+        case .usbAKeychain: .keychainA
+        case .usbCKeychain: .keychainC
+        case .usbANano: .nanoA
+        case .usbCNano: .nanoC
+        default: .generic
+        }
+    }
+
     /// Bio keys alone accept the fingerprint PIN policies.
     var isBio: Bool {
         self == .usbABio || self == .usbCBio
     }
+}
+
+/// The bodies HardwareKeyModel.metal can draw. Raw values match its Shape enum.
+nonisolated enum SecurityKeyShape: Int, CaseIterable {
+    case keychainC, keychainA, nanoC, nanoA
+    /// A rootshell fob, for a key that is unknown or has no model of its own.
+    case generic
+}
+
+/// What a FIDO security key says about itself, before any PIN or touch.
+nonisolated struct SecurityKeyDetails: Equatable, Sendable {
+    /// Nil unless it is a YubiKey that answered.
+    var name: String?
+    var formFactor = FormFactor.unknown
+    var serial: UInt32?
+    /// Whether it can check a fingerprint now. Assumed until the key says no.
+    var verifiesUser = true
 }
 
 // MARK: - PIV Slot
@@ -47,6 +75,26 @@ nonisolated enum PIVSlot: String, Codable, CaseIterable, Sendable {
     case keyManagement = "9d"
     /// Card Authentication slot (9e) - For physical access, may not require PIN
     case cardAuthentication = "9e"
+    case retired1 = "82"
+    case retired2 = "83"
+    case retired3 = "84"
+    case retired4 = "85"
+    case retired5 = "86"
+    case retired6 = "87"
+    case retired7 = "88"
+    case retired8 = "89"
+    case retired9 = "8a"
+    case retired10 = "8b"
+    case retired11 = "8c"
+    case retired12 = "8d"
+    case retired13 = "8e"
+    case retired14 = "8f"
+    case retired15 = "90"
+    case retired16 = "91"
+    case retired17 = "92"
+    case retired18 = "93"
+    case retired19 = "94"
+    case retired20 = "95"
 
     var displayName: String {
         switch self {
@@ -54,24 +102,24 @@ nonisolated enum PIVSlot: String, Codable, CaseIterable, Sendable {
         case .signature: return String(localized: "Digital Signature (9c)", comment: "PIV slot: digital signature")
         case .keyManagement: return String(localized: "Key Management (9d)", comment: "PIV slot: key management")
         case .cardAuthentication: return String(localized: "Card Auth (9e)", comment: "PIV slot: card authentication")
+        default: return "Retired (\(rawValue))"
         }
     }
 
-    var shortName: String {
-        switch self {
-        case .authentication: return "9a"
-        case .signature: return "9c"
-        case .keyManagement: return "9d"
-        case .cardAuthentication: return "9e"
-        }
+    var shortName: String { rawValue }
+
+    /// Agent 0.2 checks the issuer only in retired slots and accepts
+    /// classical and hybrid SSH identities, but no standalone ML-DSA.
+    func supportsAgentIssuer(for algorithm: YubiKeyAlgorithm) -> Bool {
+        (0x82...0x95).contains(toYubiKitSlot.rawValue) && algorithm.mldsaParameterSet == nil
     }
 
     /// PIN policy a key in this slot gets when none is chosen.
     var defaultPINPolicy: YubiKeyPINPolicy {
         switch self {
-        case .authentication, .keyManagement: return .once
         case .signature: return .always
         case .cardAuthentication: return .never
+        default: return .once
         }
     }
 
@@ -87,23 +135,12 @@ nonisolated enum PIVSlot: String, Codable, CaseIterable, Sendable {
 
     /// Convert to YubiKit PIV.Slot
     var toYubiKitSlot: PIV.Slot {
-        switch self {
-        case .authentication: return .authentication
-        case .signature: return .signature
-        case .keyManagement: return .keyManagement
-        case .cardAuthentication: return .cardAuth
-        }
+        // All cases are the hexadecimal PIV slot identifiers.
+        PIV.Slot(rawValue: UInt8(rawValue, radix: 16)!)!
     }
 
-    /// Convert from YubiKit PIV.Slot
     static func from(_ slot: PIV.Slot) -> PIVSlot? {
-        switch slot {
-        case .authentication: return .authentication
-        case .signature: return .signature
-        case .keyManagement: return .keyManagement
-        case .cardAuth: return .cardAuthentication
-        default: return nil  // Retired slots not supported
-        }
+        PIVSlot(rawValue: String(slot.rawValue, radix: 16))
     }
 }
 
@@ -116,6 +153,33 @@ nonisolated enum YubiKeyAlgorithm: String, Codable, CaseIterable, Sendable {
     case ecdsaP256 = "ECDSA-P256"
     case ecdsaP384 = "ECDSA-P384"
     case ed25519 = "Ed25519"
+    case hybrid87 = "ML-DSA-87 + P-384"
+    case hybrid44 = "ML-DSA-44 + Ed25519"
+    case nativeHybrid44 = "ML-DSA-44 (hardware) + Ed25519"
+
+    /// Two PIV layouts share the same SSH wire name. Use the slot model
+    /// whenever we describe where each signature is produced.
+    nonisolated struct SigningRoles: Equatable, Sendable {
+        let hardware: String
+        let software: String
+    }
+
+    var signingRoles: SigningRoles? {
+        switch self {
+        case .hybrid87: return SigningRoles(hardware: "ECDSA P-384", software: "ML-DSA-87")
+        case .hybrid44: return SigningRoles(hardware: "Ed25519", software: "ML-DSA-44")
+        case .nativeHybrid44: return SigningRoles(hardware: "ML-DSA-44", software: "Ed25519")
+        default: return nil
+        }
+    }
+
+    var isHybrid: Bool { signingRoles != nil }
+
+    var selectionLabel: String {
+        guard let roles = signingRoles else { return displayName }
+        return String(localized: "\(roles.hardware) on YubiKey + \(roles.software) in rootshell")
+    }
+
     // Pure ML-DSA (FIPS 204) in PIV; YubiKey firmware 6.0+.
     case mldsa44 = "ML-DSA-44"
     case mldsa65 = "ML-DSA-65"
@@ -136,6 +200,8 @@ nonisolated enum YubiKeyAlgorithm: String, Codable, CaseIterable, Sendable {
             return "ecdsa-sha2-nistp384"
         case .ed25519:
             return "ssh-ed25519"
+        case .hybrid87: return "ssh-mldsa87-p384"
+        case .hybrid44, .nativeHybrid44: return "ssh-mldsa44-ed25519"
         case .mldsa44:
             return "ssh-mldsa44"
         case .mldsa65:
@@ -145,16 +211,46 @@ nonisolated enum YubiKeyAlgorithm: String, Codable, CaseIterable, Sendable {
         }
     }
 
+    /// X.509 AlgorithmIdentifier OID TLV for an ML-DSA parameter set (RFC 9881).
+    nonisolated static func mldsaOID(_ parameterSet: YubiKit.MLDSA.ParameterSet) -> Data {
+        let suffix: UInt8
+        switch parameterSet {
+        case .mlDSA44: suffix = 0x11
+        case .mlDSA65: suffix = 0x12
+        case .mlDSA87: suffix = 0x13
+        }
+        return Data([0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, suffix])
+    }
+
     var mldsaParameterSet: YubiKit.MLDSA.ParameterSet? {
         switch self {
         case .mldsa44: return .mlDSA44
         case .mldsa65: return .mlDSA65
         case .mldsa87: return .mlDSA87
-        case .rsa2048, .rsa4096, .ecdsaP256, .ecdsaP384, .ed25519: return nil
+        case .rsa2048, .rsa4096, .ecdsaP256, .ecdsaP384, .ed25519, .hybrid87, .hybrid44, .nativeHybrid44: return nil
         }
     }
 
-    var isPostQuantum: Bool { mldsaParameterSet != nil }
+    var isPostQuantum: Bool { isHybrid || mldsaParameterSet != nil }
+
+    /// Before 5.4.3, changing a PIV object stored ahead of one over 2805 bytes
+    /// crashes the applet and loses data. The hybrid87 certificate is that large.
+    static func supportsHybrid87(_ firmware: Version) -> Bool {
+        firmware >= Version("5.4.3")!
+    }
+
+    static func recommendedSet(firmware: String) -> [(slot: PIVSlot, algorithm: Self)] {
+        guard let version = Version(firmware), supportsHybrid87(version) else {
+            return [(.retired1, .ecdsaP384)]
+        }
+        if version.major >= 6 {
+            return [(.retired1, .nativeHybrid44), (.retired2, .ecdsaP384)]
+        }
+        if version >= Version("5.7.0")! {
+            return [(.retired1, .hybrid44), (.retired2, .hybrid87), (.retired3, .ecdsaP384)]
+        }
+        return [(.retired1, .hybrid87), (.retired2, .ecdsaP384)]
+    }
 
     /// Convert to YubiKit PIV.KeyType
     var toYubiKitKeyType: PIV.KeyType {
@@ -162,9 +258,9 @@ nonisolated enum YubiKeyAlgorithm: String, Codable, CaseIterable, Sendable {
         case .rsa2048: return .rsa(.bits2048)
         case .rsa4096: return .rsa(.bits4096)
         case .ecdsaP256: return .ec(.secp256r1)
-        case .ecdsaP384: return .ec(.secp384r1)
-        case .ed25519: return .ed25519
-        case .mldsa44: return .mlDSA(.mlDSA44)
+        case .ecdsaP384, .hybrid87: return .ec(.secp384r1)
+        case .ed25519, .hybrid44: return .ed25519
+        case .mldsa44, .nativeHybrid44: return .mlDSA(.mlDSA44)
         case .mldsa65: return .mlDSA(.mlDSA65)
         case .mldsa87: return .mlDSA(.mlDSA87)
         }
@@ -183,6 +279,46 @@ nonisolated enum YubiKeyAlgorithm: String, Codable, CaseIterable, Sendable {
         case .mlDSA(.mlDSA87): return .mldsa87
         default: return nil
         }
+    }
+}
+
+nonisolated enum PIVPIN {
+    static func isValid(_ pin: String) -> Bool {
+        (6...8).contains(pin.count) && pin.utf8.count <= 8
+    }
+}
+
+/// The PIV PIN the signer may send without asking. A slot that wants the PIN for
+/// every use only gets one typed for the operation in progress.
+nonisolated struct PIVPINMemory {
+    /// Reused by later operations.
+    private var kept: String?
+    /// Typed for the operation in progress. For an every-use slot this is the
+    /// only copy, dropped once the YubiKey accepts it or the operation ends.
+    private var entered: String?
+
+    func pin(for policy: YubiKeyPINPolicy) -> String? {
+        entered ?? (policy.verifiesEachUse ? nil : kept)
+    }
+
+    mutating func enter(_ pin: String, for policy: YubiKeyPINPolicy) {
+        entered = pin
+        if !policy.verifiesEachUse { kept = pin }
+    }
+
+    /// The slot turned out to want the PIN for every use after one was typed
+    /// under a laxer saved policy.
+    mutating func stopKeepingEnteredPIN() {
+        if entered != nil { kept = nil }
+    }
+
+    mutating func dropEnteredPIN() {
+        entered = nil
+    }
+
+    mutating func forget() {
+        entered = nil
+        kept = nil
     }
 }
 
@@ -213,7 +349,7 @@ nonisolated enum YubiKeyPINPolicy: String, Codable, CaseIterable, Sendable {
     }
 
     /// The PIN policy that `slot` gives this choice.
-    func resolved(for slot: PIVSlot, onFIPSKey: Bool = false) -> YubiKeyPINPolicy {
+    func resolved(for slot: PIVSlot, onFIPSKey: Bool) -> YubiKeyPINPolicy {
         self == .slotDefault ? slot.defaultPINPolicy(onFIPSKey: onFIPSKey) : self
     }
 
@@ -340,6 +476,31 @@ struct YubiKeyDeviceSnapshot: Equatable, Sendable {
 struct YubiKeyWriteTarget: Equatable, Sendable {
     let serial: UInt32
     let slot: PIVSlot
+
+    /// Finish a started slot, including its data and certificate, even if the
+    /// sheet closes. Only the parent task can decide to start the next slot.
+    @MainActor
+    static func writeEach<Result: Sendable>(
+        serial: UInt32,
+        entries: [(slot: PIVSlot, algorithm: YubiKeyAlgorithm)],
+        write: @escaping @MainActor (Self, YubiKeyAlgorithm) async throws -> Result
+    ) async throws -> [Result] {
+        var results: [Result] = []
+        for entry in entries {
+            try Task.checkCancellation()
+            let target = Self(serial: serial, slot: entry.slot)
+            do {
+                let result = try await Task { try await write(target, entry.algorithm) }.value
+                results.append(result)
+            } catch {
+                guard !results.isEmpty else { throw error }
+                throw YubiKeyError.keyGenerationFailed(
+                    "Stopped at slot \(entry.slot.shortName). Scan your YubiKey to import the completed keys. \(error.localizedDescription)"
+                )
+            }
+        }
+        return results
+    }
 }
 
 // MARK: - YubiKey Info
@@ -367,6 +528,12 @@ nonisolated struct YubiKeyInfo: Codable, Hashable, Sendable {
     /// recorded before they were kept or read from firmware that can't report them.
     var pinPolicy: YubiKeyPINPolicy? = nil
     var touchPolicy: YubiKeyTouchPolicy? = nil
+
+    /// Raw `FormFactor`, so the right key can be shown before it is plugged in.
+    /// Nil until the YubiKey has been read by a version that records it.
+    var formFactorCode: UInt8? = nil
+
+    var formFactor: FormFactor { formFactorCode.flatMap(FormFactor.init(rawValue:)) ?? .unknown }
 
     /// Human-readable description of where the key is stored
     var locationDescription: String {
@@ -464,7 +631,13 @@ struct YubiKeyPINRequest: Identifiable, Equatable, Sendable {
     let id: UUID
     let sceneSessionID: String
     let subSheetID: UUID?
-    let keyName: String
+    let serial: UInt32
+    let slot: PIVSlot
+    /// The saved SSH key in the slot, if there is one.
+    let keyName: String?
+    let formFactor: FormFactor
+    let signingRoles: YubiKeyAlgorithm.SigningRoles?
+    /// Set only when the last PIN entered for this operation was wrong.
     let attemptsRemaining: Int?
     let completion: @Sendable (String?) -> Void  // nil = cancelled
 
@@ -473,14 +646,22 @@ struct YubiKeyPINRequest: Identifiable, Equatable, Sendable {
         id: UUID = UUID(),
         sceneSessionID: String,
         subSheetID: UUID? = nil,
-        keyName: String,
-        attemptsRemaining: Int?,
+        serial: UInt32,
+        slot: PIVSlot,
+        keyName: String? = nil,
+        formFactor: FormFactor = .unknown,
+        signingRoles: YubiKeyAlgorithm.SigningRoles? = nil,
+        attemptsRemaining: Int? = nil,
         completion: @escaping @Sendable (String?) -> Void
     ) {
         self.id = id
         self.sceneSessionID = sceneSessionID
         self.subSheetID = subSheetID
+        self.serial = serial
+        self.slot = slot
         self.keyName = keyName
+        self.formFactor = formFactor
+        self.signingRoles = signingRoles
         self.attemptsRemaining = attemptsRemaining
         self.completion = completion
     }

@@ -33,11 +33,9 @@ final class ScrollbackPersistenceManager {
     /// Maximum file size before truncation (10 MB)
     private nonisolated static let maxFileSize = 10 * 1024 * 1024
 
-    /// Debounce interval after output stops before saving
-    private let debounceDuration: TimeInterval = 2.0
-
-    /// Periodic save interval as fallback for continuous output
-    private let periodicInterval: TimeInterval = 30.0
+    /// Checkpoint active terminals once a minute. Backgrounding and finalization
+    /// also save immediately, regardless of the foreground timer.
+    private let periodicInterval: TimeInterval = 60
 
     /// Orphan file age threshold before cleanup (72 hours)
     private let orphanAgeThreshold: TimeInterval = 72 * 3600
@@ -49,8 +47,10 @@ final class ScrollbackPersistenceManager {
     }
 
     private var registeredTerminals: [UUID: TerminalRef] = [:]
-    private var outputDebounceTasks: [UUID: Task<Void, Never>] = [:]
     private var periodicTimer: Timer?
+    /// Join at dispatch time, including saves still queued by BackgroundStatePersistence.
+    /// Any of these batches can capture a newer screen and supersede the quit save.
+    let pendingSaves = DispatchGroup()
     private var lifecycleObservers: [NSObjectProtocol] = []
 
     /// Saves gather on the main actor and capture and write off it, so they
@@ -118,7 +118,7 @@ final class ScrollbackPersistenceManager {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.handleDidEnterBackground()
+                    self?.stopPeriodicTimer()
                 }
             }
         )
@@ -159,26 +159,9 @@ final class ScrollbackPersistenceManager {
         // scene teardown is still in flight and is the terminal's last.
         registeredTerminals.removeValue(forKey: uuid)
         Self.lastSaves.withLock { $0[uuid] = nil }
-        outputDebounceTasks[uuid]?.cancel()
-        outputDebounceTasks.removeValue(forKey: uuid)
 
         if registeredTerminals.isEmpty {
             stopPeriodicTimer()
-        }
-    }
-
-    // MARK: - Save Triggers
-
-    /// Called when a terminal receives output. Starts/resets debounce timer.
-    func notifyOutputReceived(terminalUUID uuid: UUID) {
-        guard Self.isEnabled else { return }
-        guard registeredTerminals[uuid] != nil else { return }
-
-        outputDebounceTasks[uuid]?.cancel()
-        outputDebounceTasks[uuid] = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2))
-            guard !Task.isCancelled, let self else { return }
-            self.saveInBackground(self.gatherRefs(for: [uuid], skippingUnchanged: true))
         }
     }
 
@@ -280,6 +263,8 @@ final class ScrollbackPersistenceManager {
         let rows: UInt16
         let totalRows: UInt
         let snapshotParseTarget: UInt64?
+        // Restore suppresses the shell prompt only if the saved screen has
+        // one. Never persist a newer prompt flag independently of its screen.
         let isAtPrompt: Bool
         // Read again right after the capture: see `resamplingModes`.
         var isAlternate: Bool
@@ -302,21 +287,12 @@ final class ScrollbackPersistenceManager {
     /// Gather terminal references for background save. MainActor, no I/O.
     /// The app-background save leaves `skippingUnchanged` off: a reset or a
     /// resize can change the screen without changing the cached inputs.
-    /// Also cancels pending debounce tasks since the caller will perform a full save.
     /// Marks gathered surfaces as in-flight to prevent premature free by cleanup().
     func gatherTerminalRefs(skippingUnchanged: Bool = false) -> [BackgroundTerminalRef] {
         guard Self.isEnabled else { return [] }
-        outputDebounceTasks.values.forEach { $0.cancel() }
-        outputDebounceTasks.removeAll()
-        return gatherRefs(for: Array(registeredTerminals.keys), skippingUnchanged: skippingUnchanged)
-    }
-
-    /// Terminals whose screen may differ from their saved files, retained
-    /// for the background save.
-    private func gatherRefs(for uuids: [UUID], skippingUnchanged: Bool) -> [BackgroundTerminalRef] {
         var refs: [BackgroundTerminalRef] = []
-        for uuid in uuids {
-            guard let terminal = registeredTerminals[uuid]?.terminal,
+        for (uuid, ref) in registeredTerminals {
+            guard let terminal = ref.terminal,
                   let contents = terminal.persistableTerminalContents,
                   let registration = Self.saveOrder.registration(of: uuid),
                   let surface = terminal.surface else { continue }
@@ -375,6 +351,18 @@ final class ScrollbackPersistenceManager {
         return refs
     }
 
+    #if targetEnvironment(macCatalyst)
+    /// Catalyst can quit without backgrounding. Drain all scrollback batches
+    /// before tearing down scenes, with a single deadline for the whole group.
+    func flushForTermination() {
+        stopPeriodicTimer()
+        saveInBackground(gatherTerminalRefs())
+        if pendingSaves.wait(timeout: .now() + 2) == .timedOut {
+            Self.logger.warning("Timed out saving scrollback during termination")
+        }
+    }
+    #endif
+
     /// Captures, encrypts and writes `refs` off the main actor.
     private func saveInBackground(_ refs: [BackgroundTerminalRef]) {
         guard !refs.isEmpty else { return }
@@ -386,7 +374,7 @@ final class ScrollbackPersistenceManager {
             Self.clearInFlightSurfaces(refs)
             return
         }
-        Task.detached(priority: .utility) {
+        DispatchQueue.global(qos: .utility).async(group: pendingSaves) {
             for ref in refs {
                 Self.saveScrollbackInBackground(ref: ref, encryptionKey: key)
             }
@@ -551,17 +539,22 @@ final class ScrollbackPersistenceManager {
         periodicTimer = nil
     }
 
-    private func handleDidEnterBackground() {
-        outputDebounceTasks.values.forEach { $0.cancel() }
-        outputDebounceTasks.removeAll()
-        stopPeriodicTimer()
-    }
-
     private func periodicSave() {
         saveInBackground(gatherTerminalRefs(skippingUnchanged: true))
     }
 
     // MARK: - Restore
+
+    /// Layout and replay callbacks can outlive the view registered for this UUID.
+    private func setRestoreDeferred(_ deferred: Bool, for terminal: Ghostty.TerminalView) {
+        guard registeredTerminals[terminal.uuid]?.terminal === terminal else { return }
+        Self.saveOrder.setRestoreDeferred(deferred, for: terminal.uuid)
+    }
+
+    /// Embedded trzsz can supply a full snapshot after layout failed to read history.
+    func didParseLateSnapshot(for terminal: Ghostty.TerminalView) {
+        setRestoreDeferred(false, for: terminal)
+    }
 
     /// Restore scrollback for a terminal by writing saved ANSI data through the bufferedWriter.
     ///
@@ -609,6 +602,12 @@ final class ScrollbackPersistenceManager {
             }
         }
 
+        // A later gated restore can safely replay history. Never inject old ANSI
+        // into a running terminal after live output has been released.
+        let uuid = terminal.uuid
+        var deferred = false
+        defer { setRestoreDeferred(deferred, for: terminal) }
+
         // A complete replay resets the terminal and carries the scrollback
         // itself. The saved copy queued ahead of it would be parsed only to
         // be discarded, and the two together can overflow the writer.
@@ -621,27 +620,26 @@ final class ScrollbackPersistenceManager {
         }
         #endif
 
-        let uuid = terminal.uuid
         let encryptedURL = scrollbackFileURL(for: uuid)
         let legacyURL = legacyScrollbackFileURL(for: uuid)
 
         // Try encrypted file first
-        if FileManager.default.fileExists(atPath: encryptedURL.path) {
-            do {
-                let combined = try Data(contentsOf: encryptedURL)
-                guard !combined.isEmpty else { return }
-
-                let data = try ScrollbackEncryptionManager.shared.decrypt(combined)
+        let hadEncryptedFile = FileManager.default.fileExists(atPath: encryptedURL.path)
+        do {
+            if let data = try ScrollbackEncryptionManager.shared.readEncryptedFile(at: encryptedURL) {
                 let byteCount = data.count
                 Self.logger.info("Restoring \(byteCount) bytes of encrypted scrollback for \(uuid.uuidString.prefix(8))")
                 terminal.outputPipeline.writeDirect(data)
                 return
-            } catch {
-                Self.logger.warning("Decryption failed for \(uuid.uuidString.prefix(8)), deleting corrupted file: \(error.localizedDescription)")
-                try? FileManager.default.removeItem(at: encryptedURL)
-                return
             }
+        } catch {
+            deferred = true
+            Self.logger.warning("Deferring scrollback restore and saves for \(uuid.uuidString.prefix(8)): \(error.localizedDescription)")
+            return
         }
+
+        // Never revive a stale plaintext copy after a corrupt encrypted file.
+        guard !hadEncryptedFile else { return }
 
         // Fall back to legacy plaintext file (migration path)
         if FileManager.default.fileExists(atPath: legacyURL.path) {
@@ -668,6 +666,7 @@ final class ScrollbackPersistenceManager {
     /// A debounced disk save can predate the last command. Take the same
     /// bounded primary dump while the closing pane still owns its surface.
     static func captureForReopening(_ terminal: Ghostty.TerminalView) -> Data? {
+        guard !saveOrder.isRestoreDeferred(for: terminal.uuid) else { return nil }
         guard let surface = terminal.surface, let contents = terminal.persistableTerminalContents else {
             return terminal.reopenedScrollback
         }
@@ -753,16 +752,7 @@ final class ScrollbackPersistenceManager {
 
     /// Check if the alternate screen was active when scrollback was last saved.
     func wasAlternateScreenActive(for uuid: UUID) -> Bool {
-        let url = alternateScreenFlagURL(for: uuid)
-        guard let combined = try? Data(contentsOf: url), !combined.isEmpty else {
-            return false
-        }
-        guard let data = try? ScrollbackEncryptionManager.shared.decrypt(combined) else {
-            // Corrupted — clean it up
-            try? FileManager.default.removeItem(at: url)
-            return false
-        }
-        return data.first == 1
+        (try? ScrollbackEncryptionManager.shared.readEncryptedFile(at: alternateScreenFlagURL(for: uuid)))?.first == 1
     }
 
     // MARK: - At-Prompt Query
@@ -770,60 +760,28 @@ final class ScrollbackPersistenceManager {
     /// Check if the local shell was at a prompt when scrollback was last saved.
     /// Used to decide whether to suppress the initial prompt on session restore.
     func wasAtPrompt(for uuid: UUID) -> Bool {
-        let url = atPromptFlagURL(for: uuid)
-        guard let combined = try? Data(contentsOf: url), !combined.isEmpty else {
-            return false
-        }
-        guard let data = try? ScrollbackEncryptionManager.shared.decrypt(combined) else {
-            try? FileManager.default.removeItem(at: url)
-            return false
-        }
-        return data.first == 1
+        (try? ScrollbackEncryptionManager.shared.readEncryptedFile(at: atPromptFlagURL(for: uuid)))?.first == 1
     }
 
     // MARK: - Mouse Capture Query
 
     /// Check if mouse capture was active when scrollback was last saved.
     func wasMouseCaptureActive(for uuid: UUID) -> Bool {
-        let url = mouseCaptureURL(for: uuid)
-        guard let combined = try? Data(contentsOf: url), !combined.isEmpty else {
-            return false
-        }
-        guard let data = try? ScrollbackEncryptionManager.shared.decrypt(combined) else {
-            try? FileManager.default.removeItem(at: url)
-            return false
-        }
-        return data.first == 1
+        (try? ScrollbackEncryptionManager.shared.readEncryptedFile(at: mouseCaptureURL(for: uuid)))?.first == 1
     }
 
     // MARK: - Cursor Key Mode Query
 
     /// Check if application cursor key mode was active when scrollback was last saved.
     func wasCursorKeyModeActive(for uuid: UUID) -> Bool {
-        let url = cursorKeyModeURL(for: uuid)
-        guard let combined = try? Data(contentsOf: url), !combined.isEmpty else {
-            return false
-        }
-        guard let data = try? ScrollbackEncryptionManager.shared.decrypt(combined) else {
-            try? FileManager.default.removeItem(at: url)
-            return false
-        }
-        return data.first == 1
+        (try? ScrollbackEncryptionManager.shared.readEncryptedFile(at: cursorKeyModeURL(for: uuid)))?.first == 1
     }
 
     // MARK: - Focus Event Mode Query
 
     /// Check if focus event reporting (DEC mode 1004) was active when scrollback was last saved.
     func wasFocusEventModeActive(for uuid: UUID) -> Bool {
-        let url = focusEventModeURL(for: uuid)
-        guard let combined = try? Data(contentsOf: url), !combined.isEmpty else {
-            return false
-        }
-        guard let data = try? ScrollbackEncryptionManager.shared.decrypt(combined) else {
-            try? FileManager.default.removeItem(at: url)
-            return false
-        }
-        return data.first == 1
+        (try? ScrollbackEncryptionManager.shared.readEncryptedFile(at: focusEventModeURL(for: uuid)))?.first == 1
     }
 
     // MARK: - Cleanup
@@ -881,6 +839,7 @@ final class ScrollbackPersistenceManager {
     /// Remove all scrollback files (when feature is disabled).
     func removeAllScrollbackFiles() {
         try? FileManager.default.removeItem(at: scrollbackDirectory)
+        Self.saveOrder.clearDeferredRestores()
         Self.lastSaves.withLock { $0.removeAll() }
         Self.logger.info("Removed all scrollback files")
     }

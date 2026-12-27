@@ -225,6 +225,8 @@ public final class ReconnectionManager: ObservableObject {
     private var networkPathCancellable: AnyCancellable?
     private var isPaused: Bool = false
     private var didReuseAttemptSlot: Bool = false
+    /// Attempts the last successful reconnect took.
+    private var attemptsBeforeConnecting = 0
 
     // MARK: - Initialization
 
@@ -250,8 +252,9 @@ public final class ReconnectionManager: ObservableObject {
         isPaused = false
     }
 
-    /// Called when a session disconnects unexpectedly
-    func handleDisconnect(reason: DisconnectReason) {
+    /// Called when a session disconnects unexpectedly. `resumingAttempts`: the
+    /// last connection was of no use, so it does not earn fresh attempts.
+    func handleDisconnect(reason: DisconnectReason, resumingAttempts: Bool = false) {
         Self.logger.info("Session disconnected: \(reason.description)")
 
         // Cancel any existing reconnection
@@ -267,6 +270,7 @@ public final class ReconnectionManager: ObservableObject {
         }
 
         // Start reconnection loop
+        if resumingAttempts { currentAttempt = attemptsBeforeConnecting }
         startReconnectionLoop()
     }
 
@@ -362,16 +366,14 @@ public final class ReconnectionManager: ObservableObject {
         Self.logger.info("Resuming reconnection")
         isPaused = false
 
-        // If we were waiting, restart the loop
-        if case .waitingToReconnect = state {
-            startReconnectionLoop()
-        } else if case .disconnected = state {
-            startReconnectionLoop()
-        } else if case .reconnecting = state {
-            // pause() cancelled the loop mid-attempt and the attempt's
-            // outcome was discarded, leaving this state behind. Restart
-            // here or nothing ever will.
-            startReconnectionLoop()
+        switch state {
+        case .waitingToReconnect, .disconnected, .reconnecting:
+            // `.reconnecting` too: pause() cancelled the loop mid-attempt, and
+            // nothing else restarts it. The user is back and waiting, so dial
+            // now with a fresh budget instead of sitting out the old backoff.
+            manualReconnect(immediate: true)
+        case .idle, .connected, .failed, .manualReconnectRequired:
+            break
         }
     }
 
@@ -446,6 +448,8 @@ public final class ReconnectionManager: ObservableObject {
                     // Success!
                     Self.logger.info("Reconnection successful on attempt \(attempt)")
                     self.transition(to: .connected)
+                    // Not currentAttempt, which handleConnected() may have reset.
+                    self.attemptsBeforeConnecting = attempt
                     self.currentAttempt = 0
                     self.onReconnected?()
                     return

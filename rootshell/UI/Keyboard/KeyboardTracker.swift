@@ -119,6 +119,13 @@ class KeyboardTracker {
     @MainActor
     private(set) var isPreservingSoftwareKeyboardForOverlay: Bool = false
 
+    /// True while an overlay in `window` has taken the keys off screen and only
+    /// their layout is held, so nothing covers what is drawn beneath them.
+    @MainActor
+    func isKeyboardHiddenByOverlay(in window: UIWindow?) -> Bool {
+        ignoredHiddenKeyboardFrameDuringOverlayPreservation && isPreservingKeyboardForOverlay(in: window)
+    }
+
     /// Consumers that freeze layout on preserved keyboard state check this OR
     /// of both preservation latches (app transition + overlay).
     @MainActor
@@ -1211,15 +1218,12 @@ class KeyboardTracker {
         terminalView.handleModifierKeyChange(keyCode: keyCode, pressed: pressed)
     }
 
-    /// Hardware input is process-wide. Search for its first responder across
-    /// scenes; this is routing a physical event, not measuring UI geometry.
+    /// Hardware modifier transitions and pointer chords must consult the
+    /// same first responder, even when the pointer is over another scene.
     @MainActor
-    private func focusedTerminalView() -> Ghostty.TerminalView? {
-        guard let keyWindow = UIApplication.shared.connectedScenes
-            .compactMap({ $0 as? UIWindowScene })
-            .flatMap({ $0.windows })
-            .first(where: { $0.isKeyWindow }) else { return nil }
-        return findTerminalView(in: keyWindow)
+    func focusedTerminalView() -> Ghostty.TerminalView? {
+        guard let window = Self.activeKeyWindow else { return nil }
+        return Ghostty.TerminalView.firstResponder(in: window) as? Ghostty.TerminalView
     }
 
     /// Sample at hover entry and presentation, even when a key transition
@@ -1329,19 +1333,6 @@ class KeyboardTracker {
         if keys.contains(.leftShift) || keys.contains(.rightShift) { flags.insert(.shift) }
         if keys.contains(.leftAlt) || keys.contains(.rightAlt) { flags.insert(.alternate) }
         return flags
-    }
-
-    @MainActor
-    private func findTerminalView(in view: UIView) -> Ghostty.TerminalView? {
-        if let terminalView = view as? Ghostty.TerminalView, terminalView.isFirstResponder {
-            return terminalView
-        }
-        for subview in view.subviews {
-            if let found = findTerminalView(in: subview) {
-                return found
-            }
-        }
-        return nil
     }
 
     @MainActor
@@ -1747,9 +1738,15 @@ class KeyboardTracker {
 
     @MainActor
     private static var activeKeyWindow: UIWindow? {
-        UIApplication.shared.connectedScenes.lazy
+        // Multiple foreground iPad scenes can each have a key window.
+        let scenes = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive }?.keyWindow
+            .filter { $0.activationState == .foregroundActive }
+        if let id = WindowFocusRegistry.shared.activeSceneSessionId(),
+           let scene = scenes.first(where: { $0.session.persistentIdentifier == id }) {
+            return scene.keyWindow
+        }
+        return scenes.lazy.compactMap(\.keyWindow).first
     }
 
     @MainActor

@@ -440,8 +440,6 @@ struct TabButton: View {
     var tabWidth: CGFloat = 240
     var usesTitlebarTabs: Bool = false
     var position: TabBarPosition = .top
-    /// Controls an Integrated tab carries before its close button.
-    var accessory: AnyView? = nil
 
     @State private var isHovered: Bool = false
     @State private var isCloseHovered: Bool = false
@@ -651,9 +649,6 @@ struct TabButton: View {
                     titleContent
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .offset(y: integratedContentOffset)
-                    if let accessory {
-                        accessory.offset(y: integratedContentOffset)
-                    }
                     // Hidden controls must not continue consuming their 44pt
                     // target in compact tabs; that space belongs to the title
                     // until the close affordance is actually visible.

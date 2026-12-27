@@ -281,6 +281,11 @@ nonisolated enum TerminalTouchKeyboardModel {
         value.isFinite ? min(1, max(0, value)) : 0.25
     }
 
+    static let neonBrightnessRange = 0.2...1.0
+    static func neonBrightness(_ value: Double) -> Double {
+        value.isFinite ? min(neonBrightnessRange.upperBound, max(neonBrightnessRange.lowerBound, value)) : 1
+    }
+
     enum Modifier: Int, CaseIterable, Sendable {
         // Matches KeyModifiers without importing UIKit into the model.
         case control = 1, alt = 2, command = 4, shift = 8
@@ -496,8 +501,7 @@ nonisolated enum TerminalTouchKeyboardModel {
             }
         }
         var letter: String? {
-            guard case .text(let text) = action, text.count == 1,
-                  text.first?.isASCII == true, text.first?.isLetter == true else { return nil }
+            guard case .text(let text) = action, text.count == 1, text.first?.isLetter == true else { return nil }
             return text.lowercased()
         }
         /// F and J carry the homing ridges, or the letters a layout puts in their place.
@@ -661,7 +665,8 @@ nonisolated enum TerminalTouchKeyboardModel {
     }
 
     struct PredictionSnapshot: Equatable {
-        let prefix: String
+        /// The word being typed, in the case it was typed: lowercasing is the layout's.
+        let token: String
         let revision: UInt64
     }
 
@@ -672,9 +677,11 @@ nonisolated enum TerminalTouchKeyboardModel {
 
         var snapshot: PredictionSnapshot? {
             let token = String(text.reversed().prefix { !$0.isWhitespace }.reversed())
-            guard (1...32).contains(token.count), token.allSatisfy({ $0.isASCII && $0.isLetter }),
-                  token.dropFirst().allSatisfy({ $0.isLowercase }) else { return nil }
-            return PredictionSnapshot(prefix: token.lowercased(), revision: revision)
+            // A plain word in any script; the layout decides whether it is one of its own.
+            // Not "all lowercase": the Ukrainian apostrophe is a letter without case.
+            guard (1...32).contains(token.count), token.allSatisfy(\.isLetter),
+                  !token.dropFirst().contains(where: \.isUppercase) else { return nil }
+            return PredictionSnapshot(token: token, revision: revision)
         }
 
         mutating func append(_ value: String) {
@@ -699,21 +706,35 @@ nonisolated enum TerminalTouchKeyboardModel {
         }
     }
 
+    /// A system dictionary Letter Prediction reads, as far as it was found to work.
+    struct PredictionDictionary: Equatable {
+        let language: String
+        /// False where the checker passes any string, so it cannot tell a finished word.
+        let spells: Bool
+    }
+
     struct LetterPrior {
         private var weights: [String: Double] = [:]
         var isEmpty: Bool { weights.isEmpty }
 
-        init(prefix: String, completions: [String], isCompleteWord: Bool = false) {
+        init(prefix: String, completions: [String], isCompleteWord: Bool = false, layout: Layout = .us) {
             if isCompleteWord { weights[" "] = 1 }
             var seen = Set<String>()
-            let matching = completions.map { $0.lowercased() }.filter {
-                $0.hasPrefix(prefix) && $0.count > prefix.count && $0.allSatisfy { $0.isASCII && $0.isLetter }
-                    && seen.insert($0).inserted
+            let matching = completions.compactMap(layout.predictionWord).filter {
+                $0.hasPrefix(prefix) && $0.count > prefix.count && seen.insert($0).inserted
             }.prefix(32)
             for (rank, word) in matching.enumerated() {
-                let letter = String(word[word.index(word.startIndex, offsetBy: prefix.count)])
-                weights[letter, default: 0] += 1 / Double(rank + 1)
+                // A letter held on another key is a touch on that key.
+                let key = layout.predictionKey(for: word[word.index(word.startIndex, offsetBy: prefix.count)])
+                weights[key, default: 0] += 1 / Double(rank + 1)
             }
+        }
+
+        /// One prefix read in several dictionaries: each ranks its own words,
+        /// and a word finished in any of them is finished.
+        init(merging priors: [LetterPrior]) {
+            for prior in priors { weights.merge(prior.weights, uniquingKeysWith: +) }
+            if let space = weights[" "] { weights[" "] = min(1, space) }
         }
 
         func weight(for letter: String) -> Double { 0.1 + (weights[letter] ?? 0) }
@@ -1066,6 +1087,17 @@ nonisolated enum TerminalTouchKeyboardModel {
             defer { x += unit * key.weight }
             return CGRect(x: x, y: y, width: unit * key.weight, height: height)
         }
+    }
+
+    /// The character preview over a phone's portrait keys; its legends are sized for this height.
+    static let phonePreviewSize = CGSize(width: 52, height: 55)
+
+    /// Wider keys (landscape, iPad, Duo's inner display) get a preview that
+    /// overhangs them as far as a phone's does, and a little more height.
+    static func previewSize(key: CGSize) -> CGSize {
+        let width = max(phonePreviewSize.width, (key.width + 12).rounded())
+        let rise = min(10, (width - phonePreviewSize.width) / 4)
+        return CGSize(width: width, height: max(phonePreviewSize.height, (key.height + rise).rounded()))
     }
 
     /// Space the toolbar leaves between a pinned section and the keys beside it.

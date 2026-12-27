@@ -17,8 +17,8 @@ import NIOCore
 /// Handles signing operations with YubiKey
 ///
 /// Signing operations are serialized to prevent conflicts when multiple tabs
-/// attempt to use the YubiKey simultaneously. The YubiKey caches PIN verification
-/// for the session, so only the first operation requires PIN entry.
+/// attempt to use the YubiKey simultaneously. The PIN is kept between operations
+/// unless the slot's policy asks for it on every use.
 @MainActor
 final class YubiKeySigner {
     private nonisolated static let logger = Logger(
@@ -37,10 +37,9 @@ final class YubiKeySigner {
     /// For NFC: PIN is re-verified each tap using cached value
     private var pinVerifiedForSession = false
 
-    /// Cached PIN for NFC operations
-    /// NFC connections are transient - YubiKey doesn't cache PIN across taps
-    /// We cache it here to avoid prompting user for each operation
-    private var cachedPINForSession: String?
+    /// PINs that may be sent without asking. A YubiKey forgets a verified PIN
+    /// between NFC taps, so it is kept here when the slot's policy allows.
+    private var pinMemory = PIVPINMemory()
 
     /// The NFC connection the PIN was verified on, if any. The YubiKey holds
     /// that verification only for that connection, so a new tap, even of the
@@ -66,7 +65,7 @@ final class YubiKeySigner {
                 if method != .nfc {
                     Self.logger.info("Wired YubiKey disconnected - resetting PIN state")
                     self.pinVerifiedForSession = false
-                    self.cachedPINForSession = nil
+                    self.pinMemory.forget()
                 }
             }
         }
@@ -90,6 +89,7 @@ final class YubiKeySigner {
 
     /// Release the signing lock and allow next queued operation
     private func releaseSigningLock() {
+        pinMemory.dropEnteredPIN()
         connectionManager.endExclusiveUse()
     }
 
@@ -109,7 +109,7 @@ final class YubiKeySigner {
     }
 
     private func clearPINState() {
-        cachedPINForSession = nil
+        pinMemory.forget()
         pinVerifiedForSession = false
         pinVerifiedNFCConnection = nil
     }
@@ -131,6 +131,13 @@ final class YubiKeySigner {
         await connectionManager.closeNFCSessionImmediately()
         pinVerifiedNFCConnection = nil
         #endif
+    }
+
+    /// Whether to ask for the PIN before an NFC tap. An every-use slot always
+    /// asks, whatever was verified before.
+    private func needsPIN(for pinUse: YubiKeyPINPolicy) -> Bool {
+        guard pinUse.requiresPIN, pinMemory.pin(for: pinUse) == nil else { return false }
+        return pinUse.verifiesEachUse || !pinVerifiedForSession
     }
 
     /// PIV session on the YubiKey the key reference names. Identity and session
@@ -168,7 +175,9 @@ final class YubiKeySigner {
         // or touch); a present key signs fast enough to never show it. Settings
         // / management ops don't go through the signer, so they never trigger
         // it.
-        HardwareKeyActivityCoordinator.shared.beginActivity()
+        HardwareKeyActivityCoordinator.shared.beginActivity(
+            algorithm: algorithm, formFactor: connectionManager.formFactor(ofSerial: serialNumber)
+        )
         defer { HardwareKeyActivityCoordinator.shared.finishActivity() }
 
         // For NFC: collect PIN BEFORE starting NFC session
@@ -177,17 +186,21 @@ final class YubiKeySigner {
         // Determine if we need to prompt for PIN
         try scopePINState(to: serialNumber)
         let expectedPINUse = (pinPolicy ?? .slotDefault).resolved(for: slot, onFIPSKey: isStrictFIPSKey(serialNumber))
-        let needsPINPrompt = expectedPINUse.requiresPIN && cachedPINForSession == nil && !pinVerifiedForSession
+        let needsPINPrompt = needsPIN(for: expectedPINUse)
 
         if willUseNFC && needsPINPrompt {
             await endInheritedNFCSession()
             Self.logger.info("NFC mode: collecting PIN before starting NFC session")
-            cachedPINForSession = try await connectionManager.requestPIN(for: slot.displayName)
+            pinMemory.enter(
+                try await connectionManager.requestPIN(serial: serialNumber, slot: slot), for: expectedPINUse
+            )
         }
 
         // Fresh PIV session on the referenced YubiKey; any other key is refused
         // before a PIN is submitted to it.
         let opened = try await openSlot(serial: serialNumber, slot: slot, expected: expectedPINUse)
+        // Connecting may be what told us which kind of YubiKey this is.
+        HardwareKeyActivityCoordinator.shared.update(formFactor: connectionManager.formFactor(ofSerial: serialNumber))
         let session = opened.session
         let connectionID = opened.connectionID
         let connectionMethod: YubiKeyConnectionMethod? = opened.method
@@ -201,9 +214,9 @@ final class YubiKeySigner {
                 if connectionMethod == .nfc {
                     // NFC: verify once per NFC session
                     if pinVerifiedNFCConnection != connectionID || pinUse.verifiesEachUse {
-                        if let pin = cachedPINForSession {
+                        if let pin = pinMemory.pin(for: pinUse) {
                             Self.logger.info("NFC mode: verifying PIN with YubiKey using cached value")
-                            try await verifyPINWithValue(session: session, pin: pin)
+                            try await verifyPINWithValue(session: session, pin: pin, pinUse: pinUse)
                             pinVerifiedNFCConnection = connectionID
                         } else {
                             Self.logger.error("NFC mode: no cached PIN available")
@@ -213,11 +226,12 @@ final class YubiKeySigner {
                         Self.logger.info("NFC mode: PIN already verified in this session, skipping")
                     }
                 } else if !pinVerifiedForSession || pinUse.verifiesEachUse {
-                    // Wired: verify once, then YubiKey caches
-                    if let pin = cachedPINForSession {
-                        try await verifyPINWithValue(session: session, pin: pin)
+                    // Wired: verify once, then YubiKey caches, unless it
+                    // wants the PIN for every use
+                    if let pin = pinMemory.pin(for: pinUse) {
+                        try await verifyPINWithValue(session: session, pin: pin, pinUse: pinUse)
                     } else {
-                        try await verifyPIN(session: session, slot: slot)
+                        try await verifyPIN(session: session, serial: serialNumber, slot: slot, pinUse: pinUse)
                     }
                     pinVerifiedForSession = true
                 }
@@ -225,7 +239,7 @@ final class YubiKeySigner {
                 // Clear cached PIN on verification failure
                 if (error as? YubiKeyError)?.isSecurityError == true {
                     Self.logger.warning("PIN verification failed - clearing cached PIN")
-                    cachedPINForSession = nil
+                    pinMemory.forget()
                     pinVerifiedForSession = false
                     pinVerifiedNFCConnection = nil
                 }
@@ -323,7 +337,7 @@ final class YubiKeySigner {
         }
 
         // Format signature for SSH
-        return formatSSHSignature(signature, algorithm: algorithm, flags: flags)
+        return try formatSSHSignature(signature, algorithm: algorithm, flags: flags)
     }
 
     // MARK: - PIV Prehashed Signing (for GPG agent forwarding)
@@ -356,10 +370,12 @@ final class YubiKeySigner {
         let willUseNFC = await connectionManager.willUseNFC()
         try scopePINState(to: serialNumber)
         let expectedPINUse = (pinPolicy ?? .slotDefault).resolved(for: slot, onFIPSKey: isStrictFIPSKey(serialNumber))
-        let needsPINPrompt = expectedPINUse.requiresPIN && cachedPINForSession == nil && !pinVerifiedForSession
+        let needsPINPrompt = needsPIN(for: expectedPINUse)
         if willUseNFC && needsPINPrompt {
             await endInheritedNFCSession()
-            cachedPINForSession = try await connectionManager.requestPIN(for: slot.displayName)
+            pinMemory.enter(
+                try await connectionManager.requestPIN(serial: serialNumber, slot: slot), for: expectedPINUse
+            )
         }
 
         let opened = try await openSlot(serial: serialNumber, slot: slot, expected: expectedPINUse)
@@ -373,24 +389,24 @@ final class YubiKeySigner {
             do {
                 if connectionMethod == .nfc {
                     if pinVerifiedNFCConnection != connectionID || pinUse.verifiesEachUse {
-                        if let pin = cachedPINForSession {
-                            try await verifyPINWithValue(session: session, pin: pin)
+                        if let pin = pinMemory.pin(for: pinUse) {
+                            try await verifyPINWithValue(session: session, pin: pin, pinUse: pinUse)
                             pinVerifiedNFCConnection = connectionID
                         } else {
                             throw YubiKeyError.pinRequired
                         }
                     }
                 } else if !pinVerifiedForSession || pinUse.verifiesEachUse {
-                    if let pin = cachedPINForSession {
-                        try await verifyPINWithValue(session: session, pin: pin)
+                    if let pin = pinMemory.pin(for: pinUse) {
+                        try await verifyPINWithValue(session: session, pin: pin, pinUse: pinUse)
                     } else {
-                        try await verifyPIN(session: session, slot: slot)
+                        try await verifyPIN(session: session, serial: serialNumber, slot: slot, pinUse: pinUse)
                     }
                     pinVerifiedForSession = true
                 }
             } catch {
                 if (error as? YubiKeyError)?.isSecurityError == true {
-                    cachedPINForSession = nil
+                    pinMemory.forget()
                     pinVerifiedForSession = false
                     pinVerifiedNFCConnection = nil
                 }
@@ -494,10 +510,12 @@ final class YubiKeySigner {
         let willUseNFC = await connectionManager.willUseNFC()
         try scopePINState(to: serialNumber)
         let expectedPINUse = (pinPolicy ?? .slotDefault).resolved(for: slot, onFIPSKey: isStrictFIPSKey(serialNumber))
-        let needsPINPrompt = expectedPINUse.requiresPIN && cachedPINForSession == nil && !pinVerifiedForSession
+        let needsPINPrompt = needsPIN(for: expectedPINUse)
         if willUseNFC && needsPINPrompt {
             await endInheritedNFCSession()
-            cachedPINForSession = try await connectionManager.requestPIN(for: slot.displayName)
+            pinMemory.enter(
+                try await connectionManager.requestPIN(serial: serialNumber, slot: slot), for: expectedPINUse
+            )
         }
 
         let opened = try await openSlot(serial: serialNumber, slot: slot, expected: expectedPINUse)
@@ -511,24 +529,24 @@ final class YubiKeySigner {
             do {
                 if connectionMethod == .nfc {
                     if pinVerifiedNFCConnection != connectionID || pinUse.verifiesEachUse {
-                        if let pin = cachedPINForSession {
-                            try await verifyPINWithValue(session: session, pin: pin)
+                        if let pin = pinMemory.pin(for: pinUse) {
+                            try await verifyPINWithValue(session: session, pin: pin, pinUse: pinUse)
                             pinVerifiedNFCConnection = connectionID
                         } else {
                             throw YubiKeyError.pinRequired
                         }
                     }
                 } else if !pinVerifiedForSession || pinUse.verifiesEachUse {
-                    if let pin = cachedPINForSession {
-                        try await verifyPINWithValue(session: session, pin: pin)
+                    if let pin = pinMemory.pin(for: pinUse) {
+                        try await verifyPINWithValue(session: session, pin: pin, pinUse: pinUse)
                     } else {
-                        try await verifyPIN(session: session, slot: slot)
+                        try await verifyPIN(session: session, serial: serialNumber, slot: slot, pinUse: pinUse)
                     }
                     pinVerifiedForSession = true
                 }
             } catch {
                 if (error as? YubiKeyError)?.isSecurityError == true {
-                    cachedPINForSession = nil
+                    pinMemory.forget()
                     pinVerifiedForSession = false
                     pinVerifiedNFCConnection = nil
                 }
@@ -568,7 +586,7 @@ final class YubiKeySigner {
                     in: pivSlot,
                     using: .pkcs1v15
                 )
-            case .ecdsaP256, .ecdsaP384, .ed25519, .mldsa44, .mldsa65, .mldsa87:
+            case .ecdsaP256, .ecdsaP384, .ed25519, .mldsa44, .mldsa65, .mldsa87, .hybrid87, .hybrid44, .nativeHybrid44:
                 throw YubiKeyError.signingFailed("Slot algorithm \(algorithm.rawValue) doesn't support PIV decrypt")
             }
         } catch {
@@ -626,10 +644,12 @@ final class YubiKeySigner {
         let willUseNFC = await connectionManager.willUseNFC()
         try scopePINState(to: serialNumber)
         let expectedPINUse = (pinPolicy ?? .slotDefault).resolved(for: slot, onFIPSKey: isStrictFIPSKey(serialNumber))
-        let needsPINPrompt = expectedPINUse.requiresPIN && cachedPINForSession == nil && !pinVerifiedForSession
+        let needsPINPrompt = needsPIN(for: expectedPINUse)
         if willUseNFC && needsPINPrompt {
             await endInheritedNFCSession()
-            cachedPINForSession = try await connectionManager.requestPIN(for: slot.displayName)
+            pinMemory.enter(
+                try await connectionManager.requestPIN(serial: serialNumber, slot: slot), for: expectedPINUse
+            )
         }
 
         let opened = try await openSlot(serial: serialNumber, slot: slot, expected: expectedPINUse)
@@ -643,24 +663,24 @@ final class YubiKeySigner {
             do {
                 if connectionMethod == .nfc {
                     if pinVerifiedNFCConnection != connectionID || pinUse.verifiesEachUse {
-                        if let pin = cachedPINForSession {
-                            try await verifyPINWithValue(session: session, pin: pin)
+                        if let pin = pinMemory.pin(for: pinUse) {
+                            try await verifyPINWithValue(session: session, pin: pin, pinUse: pinUse)
                             pinVerifiedNFCConnection = connectionID
                         } else {
                             throw YubiKeyError.pinRequired
                         }
                     }
                 } else if !pinVerifiedForSession || pinUse.verifiesEachUse {
-                    if let pin = cachedPINForSession {
-                        try await verifyPINWithValue(session: session, pin: pin)
+                    if let pin = pinMemory.pin(for: pinUse) {
+                        try await verifyPINWithValue(session: session, pin: pin, pinUse: pinUse)
                     } else {
-                        try await verifyPIN(session: session, slot: slot)
+                        try await verifyPIN(session: session, serial: serialNumber, slot: slot, pinUse: pinUse)
                     }
                     pinVerifiedForSession = true
                 }
             } catch {
                 if (error as? YubiKeyError)?.isSecurityError == true {
-                    cachedPINForSession = nil
+                    pinMemory.forget()
                     pinVerifiedForSession = false
                     pinVerifiedNFCConnection = nil
                 }
@@ -704,7 +724,7 @@ final class YubiKeySigner {
                     throw YubiKeyError.signingFailed("Failed to parse P-384 peer public key")
                 }
                 shared = try await session.deriveSharedSecret(in: pivSlot, with: pub)
-            case .rsa2048, .rsa4096, .ed25519, .mldsa44, .mldsa65, .mldsa87:
+            case .rsa2048, .rsa4096, .ed25519, .mldsa44, .mldsa65, .mldsa87, .hybrid87, .hybrid44, .nativeHybrid44:
                 throw YubiKeyError.signingFailed("ECDH not applicable for \(algorithm.rawValue)")
             }
         } catch {
@@ -772,17 +792,17 @@ final class YubiKeySigner {
                     SSHKeyManager.shared.updateYubiKeyPolicies(serial: serial, slot: slot, pinPolicy: .once, touchPolicy: nil)
                 }
                 if connectionMethod == .nfc {
-                    if let pin = cachedPINForSession {
-                        try await verifyPINWithValue(session: session, pin: pin)
+                    if let pin = pinMemory.pin(for: pinUse) {
+                        try await verifyPINWithValue(session: session, pin: pin, pinUse: pinUse)
                         pinVerifiedNFCConnection = connectionID
                     } else {
                         throw YubiKeyError.pinRequired
                     }
                 } else {
-                    if let pin = cachedPINForSession {
-                        try await verifyPINWithValue(session: session, pin: pin)
+                    if let pin = pinMemory.pin(for: pinUse) {
+                        try await verifyPINWithValue(session: session, pin: pin, pinUse: pinUse)
                     } else {
-                        try await verifyPIN(session: session, slot: slot)
+                        try await verifyPIN(session: session, serial: serial, slot: slot, pinUse: pinUse)
                     }
                     pinVerifiedForSession = true
                 }
@@ -852,7 +872,7 @@ final class YubiKeySigner {
             prepared = digest
             pivKeyType = .ed25519
             pivAlgorithm = .ed25519
-        case .mldsa44, .mldsa65, .mldsa87:
+        case .mldsa44, .mldsa65, .mldsa87, .hybrid87, .hybrid44, .nativeHybrid44:
             // Pure ML-DSA signs the message itself; there is no prehashed form.
             throw YubiKeyError.unsupportedFeature("ML-DSA keys cannot sign OpenPGP digests")
         }
@@ -975,8 +995,8 @@ final class YubiKeySigner {
                     SSHKeyManager.shared.updateYubiKeyPolicies(serial: serial, slot: slot, pinPolicy: .once, touchPolicy: nil)
                 }
                 if connectionMethod == .nfc {
-                    if let pin = cachedPINForSession {
-                        try await verifyPINWithValue(session: session, pin: pin)
+                    if let pin = pinMemory.pin(for: pinUse) {
+                        try await verifyPINWithValue(session: session, pin: pin, pinUse: pinUse)
                         pinVerifiedNFCConnection = connectionID
                     } else {
                         Self.logger.error("NFC mode: no cached PIN available for retry")
@@ -984,10 +1004,10 @@ final class YubiKeySigner {
                     }
                 } else {
                     // Wired: use cached PIN or prompt
-                    if let pin = cachedPINForSession {
-                        try await verifyPINWithValue(session: session, pin: pin)
+                    if let pin = pinMemory.pin(for: pinUse) {
+                        try await verifyPINWithValue(session: session, pin: pin, pinUse: pinUse)
                     } else {
-                        try await verifyPIN(session: session, slot: slot)
+                        try await verifyPIN(session: session, serial: serial, slot: slot, pinUse: pinUse)
                     }
                     pinVerifiedForSession = true
                 }
@@ -1042,6 +1062,8 @@ final class YubiKeySigner {
                 return try await session.sign(data, in: slot, keyType: .ec(.secp384r1), using: .hash(.sha384))
             case .ed25519:
                 return try await session.sign(data, in: slot, keyType: .ed25519)
+            case .hybrid44, .hybrid87, .nativeHybrid44:
+                return try await PIVHybridKey.sign(session: session, slot: slot, algorithm: algorithm, data: data)
             // Pure ML-DSA with an empty context, as SSH specifies.
             case .mldsa44:
                 return try await session.sign(data, in: slot, keyType: .mlDSA(.mlDSA44))
@@ -1050,8 +1072,7 @@ final class YubiKeySigner {
             case .mldsa87:
                 return try await session.sign(data, in: slot, keyType: .mlDSA(.mlDSA87))
             }
-        } catch {
-            // SDK uses typed throws(PIVSessionError)
+        } catch let error as PIVSessionError {
             throw YubiKeyError.from(error)
         }
     }
@@ -1078,8 +1099,9 @@ final class YubiKeySigner {
     private func openSlot(
         serial: UInt32,
         slot: PIVSlot,
-        expected: YubiKeyPINPolicy
+        expected saved: YubiKeyPINPolicy
     ) async throws -> OpenedSlot {
+        var expected = saved
         var askedForPIN = false
         while true {
             try checkStillWanted()
@@ -1088,12 +1110,17 @@ final class YubiKeySigner {
             try checkStillWanted()
             let metadata = try? await verified.session.getMetadata(in: slot.toYubiKitSlot)
             let pinUse = recordedPINPolicy(metadata, expected: expected, serial: serial, slot: slot)
-            if verified.method == .nfc, pinUse.requiresPIN, cachedPINForSession == nil, !askedForPIN {
+            if pinUse.verifiesEachUse, !expected.verifiesEachUse {
+                pinMemory.stopKeepingEnteredPIN()
+            }
+            if verified.method == .nfc, pinUse.requiresPIN, pinMemory.pin(for: pinUse) == nil, !askedForPIN {
                 askedForPIN = true
+                // Stands if the next tap can't read the policy.
+                expected = pinUse
                 Self.logger.info("NFC: slot \(slot.rawValue) needs a PIN the saved policy didn't; asking before the next tap")
                 await endInheritedNFCSession()
                 connectionManager.updateState(.disconnected)
-                cachedPINForSession = try await connectionManager.requestPIN(for: slot.displayName)
+                pinMemory.enter(try await connectionManager.requestPIN(serial: serial, slot: slot), for: pinUse)
                 continue
             }
             return OpenedSlot(
@@ -1117,7 +1144,7 @@ final class YubiKeySigner {
         slot: PIVSlot
     ) -> YubiKeyPINPolicy {
         guard let metadata else { return expected }
-        let actual = YubiKeyPINPolicy(metadata.pinPolicy).resolved(for: slot)
+        let actual = YubiKeyPINPolicy(metadata.pinPolicy).resolved(for: slot, onFIPSKey: isStrictFIPSKey(serial))
         SSHKeyManager.shared.updateYubiKeyPolicies(
             serial: serial,
             slot: slot,
@@ -1147,19 +1174,31 @@ final class YubiKeySigner {
 
     // MARK: - PIN Handling
 
-    private func verifyPIN(session: PIVSession, slot: PIVSlot) async throws {
-        connectionManager.updateState(.authenticating)
+    /// Wired only: ask for the PIN, and again while a wrong one leaves attempts.
+    private func verifyPIN(
+        session: PIVSession, serial: UInt32, slot: PIVSlot, pinUse: YubiKeyPINPolicy
+    ) async throws {
+        var attemptsRemaining: Int?
+        while true {
+            connectionManager.updateState(.authenticating)
 
-        let pin = try await connectionManager.requestPIN(for: slot.displayName)
-        try checkStillWanted()
+            let pin = try await connectionManager.requestPIN(
+                serial: serial, slot: slot, attemptsRemaining: attemptsRemaining
+            )
+            try checkStillWanted()
 
-        // Cache PIN for subsequent operations
-        cachedPINForSession = pin
+            pinMemory.enter(pin, for: pinUse)
 
-        try await verifyPINWithValue(session: session, pin: pin)
+            do {
+                return try await verifyPINWithValue(session: session, pin: pin, pinUse: pinUse)
+            } catch YubiKeyError.pinIncorrect(let remaining) where remaining > 0 {
+                pinMemory.forget()
+                attemptsRemaining = remaining
+            }
+        }
     }
 
-    private func verifyPINWithValue(session: PIVSession, pin: String) async throws {
+    private func verifyPINWithValue(session: PIVSession, pin: String, pinUse: YubiKeyPINPolicy) async throws {
         // Last point before the PIN leaves the app.
         try checkStillWanted()
         connectionManager.updateState(.authenticating)
@@ -1167,7 +1206,7 @@ final class YubiKeySigner {
         // PIV PINs are 1-8 bytes; the SDK traps on longer values. Clear the
         // cache so the next attempt re-prompts instead of re-failing.
         guard (1...8).contains(pin.utf8.count) else {
-            cachedPINForSession = nil
+            pinMemory.forget()
             pinVerifiedForSession = false
             pinVerifiedNFCConnection = nil
             throw YubiKeyError.yubiKitError("PIN must be 6-8 characters")
@@ -1177,6 +1216,8 @@ final class YubiKeySigner {
             let result = try await session.verifyPin(pin)
             switch result {
             case .success:
+                // The YubiKey has it now; don't hold it through a touch.
+                if pinUse.verifiesEachUse { pinMemory.dropEnteredPIN() }
                 return
             case .fail(let retries):
                 throw YubiKeyError.pinIncorrect(attemptsRemaining: retries)
@@ -1215,7 +1256,7 @@ final class YubiKeySigner {
             Self.logger.info("PIN changed successfully")
 
             // Clear cached PIN since it changed
-            cachedPINForSession = nil
+            pinMemory.forget()
             pinVerifiedForSession = false
             pinVerifiedNFCConnection = nil
 
@@ -1232,7 +1273,7 @@ final class YubiKeySigner {
             Self.logger.error("PIN change failed: \(error)")
 
             // Clear cached PIN on failure
-            cachedPINForSession = nil
+            pinMemory.forget()
             pinVerifiedForSession = false
             pinVerifiedNFCConnection = nil
 
@@ -1253,108 +1294,33 @@ final class YubiKeySigner {
         _ rawSignature: Data,
         algorithm: YubiKeyAlgorithm,
         flags: UInt32
-    ) -> ByteBuffer {
-        var buffer = ByteBufferAllocator().buffer(capacity: 256)
-
-        // Determine algorithm name
-        let algorithmName: String
+    ) throws -> ByteBuffer {
+        var writer = SSHAgentWriter()
         switch algorithm {
         case .rsa2048, .rsa4096:
-            algorithmName = (flags & 4 != 0) ? "rsa-sha2-512" : "rsa-sha2-256"
-        case .ecdsaP256:
-            algorithmName = "ecdsa-sha2-nistp256"
-        case .ecdsaP384:
-            algorithmName = "ecdsa-sha2-nistp384"
-        case .ed25519:
-            algorithmName = "ssh-ed25519"
-        case .mldsa44, .mldsa65, .mldsa87:
-            algorithmName = algorithm.sshKeyTypeString
+            writer.writeString((flags & 4 != 0) ? "rsa-sha2-512" : "rsa-sha2-256")
+        default:
+            writer.writeString(algorithm.sshKeyTypeString)
         }
 
-        // Write algorithm name
-        writeSSHStringToBuffer(&buffer, algorithmName)
-
-        // Write signature blob
         switch algorithm {
         case .ecdsaP256, .ecdsaP384:
-            // ECDSA signatures need to be converted from DER to SSH format
-            let sshSignature = convertECDSASignatureToSSH(rawSignature)
-            writeSSHBufferToBuffer(&buffer, sshSignature)
+            // Let Crypto validate the DER sequence and both integers for this curve.
+            let raw: Data
+            do {
+                if algorithm == .ecdsaP256 {
+                    raw = try P256.Signing.ECDSASignature(derRepresentation: rawSignature).rawRepresentation
+                } else {
+                    raw = try P384.Signing.ECDSASignature(derRepresentation: rawSignature).rawRepresentation
+                }
+            } catch {
+                throw YubiKeyError.signingFailed("Invalid ECDSA signature")
+            }
+
+            writer.writeString(SSHAgentWriter.ecdsaSignature(fromRaw: raw))
         default:
-            writeSSHBufferToBuffer(&buffer, rawSignature)
+            writer.writeString(rawSignature)
         }
-
-        return buffer
-    }
-
-    private func convertECDSASignatureToSSH(_ derSignature: Data) -> Data {
-        // ECDSA DER signature: SEQUENCE { INTEGER r, INTEGER s }
-        // SSH format: mpint r + mpint s
-
-        guard derSignature.count > 6,
-              derSignature[0] == 0x30 else {
-            return derSignature
-        }
-
-        var index = 2  // Skip SEQUENCE tag and length
-
-        // Read r
-        guard derSignature[index] == 0x02 else { return derSignature }
-        index += 1
-        let rLength = Int(derSignature[index])
-        index += 1
-        let r = derSignature.subdata(in: index..<index+rLength)
-        index += rLength
-
-        // Read s
-        guard derSignature[index] == 0x02 else { return derSignature }
-        index += 1
-        let sLength = Int(derSignature[index])
-        index += 1
-        let s = derSignature.subdata(in: index..<index+sLength)
-
-        // Build SSH format
-        var sshSignature = Data()
-        writeSSHMPInt(&sshSignature, r)
-        writeSSHMPInt(&sshSignature, s)
-
-        return sshSignature
-    }
-
-    // MARK: - Wire Format Helpers (ByteBuffer)
-
-    private func writeSSHStringToBuffer(_ buffer: inout ByteBuffer, _ string: String) {
-        let data = string.data(using: .utf8) ?? Data()
-        buffer.writeInteger(UInt32(data.count))
-        buffer.writeBytes(data)
-    }
-
-    private func writeSSHBufferToBuffer(_ buffer: inout ByteBuffer, _ data: Data) {
-        buffer.writeInteger(UInt32(data.count))
-        buffer.writeBytes(data)
-    }
-
-    // MARK: - Wire Format Helpers (Data - for ECDSA conversion)
-
-    private func writeSSHMPInt(_ buffer: inout Data, _ data: Data) {
-        var bytes = [UInt8](data)
-
-        // Remove leading zeros
-        while bytes.count > 1 && bytes[0] == 0 {
-            bytes.removeFirst()
-        }
-
-        // Add leading zero if high bit is set
-        if let first = bytes.first, first & 0x80 != 0 {
-            bytes.insert(0, at: 0)
-        }
-
-        writeSSHBuffer(&buffer, Data(bytes))
-    }
-
-    private func writeSSHBuffer(_ buffer: inout Data, _ data: Data) {
-        var length = UInt32(data.count).bigEndian
-        buffer.append(Data(bytes: &length, count: 4))
-        buffer.append(data)
+        return ByteBuffer(bytes: writer.data)
     }
 }

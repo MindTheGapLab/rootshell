@@ -58,7 +58,8 @@ private extension ConnectionConfig {
 /// A single tmux reconcile operation, decoded from the C op batch.
 /// `nonisolated` because it is produced on the off-main action callback thread.
 nonisolated enum TmuxReconcileOp: Equatable {
-    case syncBegin
+    /// `client` changes when another tmux client took over the gateway.
+    case syncBegin(client: Int)
     /// Dimensions in cells; `index` is the tmux window index, used for tab order.
     case ensureWindow(windowId: Int, width: Int, height: Int, index: Int)
     /// The viewer pointers are passed to ghostty_surface_new_tmux_pane.
@@ -76,7 +77,8 @@ nonisolated enum TmuxReconcileOp: Equatable {
 
     static func == (lhs: TmuxReconcileOp, rhs: TmuxReconcileOp) -> Bool {
         switch (lhs, rhs) {
-        case (.syncBegin, .syncBegin), (.syncEnd, .syncEnd): return true
+        case (.syncEnd, .syncEnd): return true
+        case let (.syncBegin(a), .syncBegin(b)): return a == b
         case let (.ensureWindow(a, b, c, g), .ensureWindow(d, e, f, h)): return a == d && b == e && c == f && g == h
         case let (.ensurePane(a, b, _, _), .ensurePane(c, d, _, _)): return a == c && b == d
         case let (.setLayout(a, b, e), .setLayout(c, d, f)): return a == c && b == d && e == f
@@ -92,7 +94,33 @@ nonisolated enum TmuxReconcileOp: Equatable {
 /// Stateless decoder for the reconcile op batch. `nonisolated` because it runs
 /// synchronously on the core's off-main tick thread. Does not free the payload.
 nonisolated enum TmuxReconcileDecoder {
+    // The C fields are uintptr_t. Ids must fit exactly, since a clamped id would
+    // merge distinct panes or windows. Sizes and offsets must stay within UInt16
+    // cells so layout and refloat arithmetic cannot overflow. Otherwise the batch is dropped.
     static func decode(_ payload: UnsafeMutableRawPointer) -> [TmuxReconcileOp] {
+        (try? decodeOps(payload)) ?? []
+    }
+
+    private struct OutOfRange: Error {}
+
+    private static func id(_ value: UInt) throws -> Int {
+        guard let id = Int(exactly: value) else { throw OutOfRange() }
+        return id
+    }
+
+    private static let maxCells = Int(UInt16.max)
+
+    private static func cells(_ value: UInt) throws -> Int {
+        guard value <= UInt(maxCells) else { throw OutOfRange() }
+        return Int(value)
+    }
+
+    private static func cells(_ value: Int) throws -> Int {
+        guard (-maxCells...maxCells).contains(value) else { throw OutOfRange() }
+        return value
+    }
+
+    private static func decodeOps(_ payload: UnsafeMutableRawPointer) throws -> [TmuxReconcileOp] {
         let count = ghostty_tmux_reconcile_op_count(payload)
         var ops: [TmuxReconcileOp] = []
         ops.reserveCapacity(Int(count))
@@ -105,39 +133,39 @@ nonisolated enum TmuxReconcileDecoder {
 
             switch cop.tag {
             case GHOSTTY_TMUX_OP_SYNC_BEGIN:
-                ops.append(.syncBegin)
+                ops.append(.syncBegin(client: Int(clamping: cop.client_generation)))
             case GHOSTTY_TMUX_OP_SYNC_END:
                 ops.append(.syncEnd)
             case GHOSTTY_TMUX_OP_ENSURE_WINDOW:
-                ops.append(.ensureWindow(
-                    windowId: Int(cop.window_id),
-                    width: Int(cop.width),
-                    height: Int(cop.height),
-                    index: Int(cop.window_index)))
+                try ops.append(.ensureWindow(
+                    windowId: id(cop.window_id),
+                    width: cells(cop.width),
+                    height: cells(cop.height),
+                    index: Int(clamping: cop.window_index)))
             case GHOSTTY_TMUX_OP_ENSURE_PANE:
                 ops.append(.ensurePane(
-                    windowId: Int(cop.window_id),
-                    paneId: Int(cop.pane_id),
+                    windowId: try id(cop.window_id),
+                    paneId: try id(cop.pane_id),
                     viewerTerminal: cop.viewer_terminal,
                     viewerPane: cop.viewer_pane))
             case GHOSTTY_TMUX_OP_SET_LAYOUT:
                 if let layout = cop.layout {
-                    ops.append(.setLayout(
-                        windowId: Int(cop.window_id),
+                    try ops.append(.setLayout(
+                        windowId: id(cop.window_id),
                         layout: decodeWindowLayout(layout),
-                        zoomedPaneId: cop.has_zoomed_pane_id ? Int(cop.zoomed_pane_id) : nil))
+                        zoomedPaneId: cop.has_zoomed_pane_id ? id(cop.zoomed_pane_id) : nil))
                 }
             case GHOSTTY_TMUX_OP_SET_FOCUS:
                 ops.append(.setFocus(
-                    windowId: Int(cop.window_id),
-                    paneId: Int(cop.pane_id)))
+                    windowId: try id(cop.window_id),
+                    paneId: try id(cop.pane_id)))
             case GHOSTTY_TMUX_OP_PRUNE_ABSENT:
                 ops.append(.pruneAbsent(
-                    windowIds: decodeIds(cop.window_ids, cop.window_ids_len),
-                    paneIds: decodeIds(cop.pane_ids, cop.pane_ids_len)))
+                    windowIds: try decodeIds(cop.window_ids, cop.window_ids_len),
+                    paneIds: try decodeIds(cop.pane_ids, cop.pane_ids_len)))
             case GHOSTTY_TMUX_OP_SET_TAB_TITLE:
                 ops.append(.setTabTitle(
-                    windowId: Int(cop.window_id),
+                    windowId: try id(cop.window_id),
                     title: decodeString(cop.title, cop.title_len)))
             case GHOSTTY_TMUX_OP_SET_WINDOW_TITLE:
                 ops.append(.setWindowTitle(
@@ -150,7 +178,7 @@ nonisolated enum TmuxReconcileDecoder {
     }
 
     /// The tiled tree (absent when every pane floats) and the floating panes.
-    private static func decodeWindowLayout(_ layout: UnsafeRawPointer) -> TmuxWindowLayout {
+    private static func decodeWindowLayout(_ layout: UnsafeRawPointer) throws -> TmuxWindowLayout {
         var info = ghostty_tmux_layout_info_s()
         ghostty_tmux_layout_info(layout, &info)
         let count = ghostty_tmux_layout_floating_count(layout)
@@ -160,27 +188,28 @@ nonisolated enum TmuxReconcileDecoder {
         while index < count {
             var pane = ghostty_tmux_floating_pane_s()
             if ghostty_tmux_layout_floating(layout, index, &pane) {
-                floating.append(TmuxFloatingPane(
-                    paneId: Int(pane.pane_id), x: Int(pane.x), y: Int(pane.y),
-                    width: Int(pane.width), height: Int(pane.height), z: Int(pane.z),
+                try floating.append(TmuxFloatingPane(
+                    paneId: id(pane.pane_id), x: cells(pane.x), y: cells(pane.y),
+                    width: cells(pane.width), height: cells(pane.height), z: Int(clamping: pane.z),
                     aboveZoom: pane.above_zoom, minimized: pane.minimized))
             }
             index += 1
         }
-        return TmuxWindowLayout(
+        return try TmuxWindowLayout(
             tiled: info.kind == GHOSTTY_TMUX_LAYOUT_EMPTY ? nil : decodeLayout(layout),
-            floating: floating, width: Int(info.width), height: Int(info.height),
+            floating: floating, width: cells(info.width), height: cells(info.height),
             supportsFloating: ghostty_tmux_layout_format(layout) >= 2)
     }
 
-    private static func decodeLayout(_ layout: UnsafeRawPointer) -> TmuxLayoutNode {
+    private static func decodeLayout(_ layout: UnsafeRawPointer) throws -> TmuxLayoutNode {
         var info = ghostty_tmux_layout_info_s()
         ghostty_tmux_layout_info(layout, &info)
-        let w = Int(info.width), h = Int(info.height), x = Int(info.x), y = Int(info.y)
+        let w = try cells(info.width), h = try cells(info.height)
+        let x = try cells(info.x), y = try cells(info.y)
 
         switch info.kind {
         case GHOSTTY_TMUX_LAYOUT_PANE:
-            return .pane(paneId: Int(info.pane_id), width: w, height: h, x: x, y: y)
+            return .pane(paneId: try id(info.pane_id), width: w, height: h, x: x, y: y)
         case GHOSTTY_TMUX_LAYOUT_HORIZONTAL, GHOSTTY_TMUX_LAYOUT_VERTICAL:
             let direction: TmuxLayoutNode.Direction =
                 info.kind == GHOSTTY_TMUX_LAYOUT_HORIZONTAL ? .horizontal : .vertical
@@ -189,20 +218,20 @@ nonisolated enum TmuxReconcileDecoder {
             var c: UInt = 0
             while c < info.child_count {
                 if let child = ghostty_tmux_layout_child(layout, c) {
-                    children.append(decodeLayout(child))
+                    try children.append(decodeLayout(child))
                 }
                 c += 1
             }
             return .split(direction: direction, children: children, width: w, height: h, x: x, y: y)
         default:
             // Unknown kind: treat as an empty leaf so reconciliation can proceed.
-            return .pane(paneId: Int(info.pane_id), width: w, height: h, x: x, y: y)
+            return .pane(paneId: try id(info.pane_id), width: w, height: h, x: x, y: y)
         }
     }
 
-    private static func decodeIds(_ ptr: UnsafePointer<UInt>?, _ len: UInt) -> [Int] {
+    private static func decodeIds(_ ptr: UnsafePointer<UInt>?, _ len: UInt) throws -> [Int] {
         guard let ptr, len > 0 else { return [] }
-        return (0..<Int(len)).map { Int(ptr[$0]) }
+        return try (0..<Int(len)).map { try id(ptr[$0]) }
     }
 
     private static func decodeString(_ ptr: UnsafePointer<CChar>?, _ len: UInt) -> String {
@@ -318,10 +347,22 @@ final class TmuxController {
     var replyTimeouts: [UInt32: Task<Void, Never>] = [:]
     /// ROOTSHELL-TMUX (id=tmux-focus-echo-gate)
     var localFocusGate = TmuxLocalFocusGate()
-    /// Last `list-sessions` result, read synchronously by context menus.
-    var cachedSessions: [TmuxControlSession] = []
+    /// Last `list-sessions` result, read synchronously by context menus, which
+    /// SwiftUI reuses until something they read reports a change.
+    var cachedSessions: [TmuxControlSession] {
+        get { sessionsCache.sessions }
+        set { if newValue != sessionsCache.sessions { sessionsCache.sessions = newValue } }
+    }
+    @Observable final class SessionsCache { var sessions: [TmuxControlSession] = [] }
+    private let sessionsCache = SessionsCache()
     /// Mirrors the attached session's `@hidden` option; reloaded on attach/switch.
     var hiddenWindowIds: Set<Int> = []
+    /// The set may come from an earlier server lifetime; don't write it back.
+    var hiddenWindowsUnconfirmed = false
+    /// Windows hidden or shown meanwhile, applied to the server's answer.
+    /// `server` names the server an id belongs to; nil is the current one.
+    var unconfirmedHiddenEdits: [Int: (isHidden: Bool, server: String?)] = [:]
+    var hiddenWindowsQuery: Task<Void, Never>?
     /// Armed by a local session switch so its focus op is treated like initial
     /// attach. Expires so a failed switch can't leave it armed.
     var pendingSessionSwitch = false
@@ -372,6 +413,33 @@ final class TmuxController {
     private var skippedDuplicateReconciles = 0
     private var equalizingWindows: Set<Int> = []
     private var paneZoomSelectionWindows: Set<Int> = []
+
+    private(set) lazy var link = MultiplexerLinkMonitor(gatewayUUID: ownerTerminalUUID) { "tmux" }
+    /// The query sent on foreground decides; output buffered while the app was
+    /// away is not proof that tmux is reachable now.
+    private var linkAwaitsResumeReply = false
+    /// Everything received as of the last watchdog tick. Nil re-baselines.
+    private var linkLastEvents: UInt64?
+    private var linkWasUnanswered = false
+    /// The connection under the gateway is gone.
+    private var transportDown = false
+    /// Its tmux client went with it, and no other listed its windows yet. Those
+    /// on screen are the last client's; the next server may have given their
+    /// ids to others.
+    private(set) var showsLastClient = false
+    /// tmux answered since the last reconnect, or there was none yet.
+    private(set) var answeredSinceReconnect = true
+    /// The tmux client whose windows were applied last.
+    private var adoptedClient: Int?
+    /// When to conclude that the new connection leads to a shell, not to tmux.
+    private var newClientDeadline: Date?
+    /// How soon after its first output a shell would have started tmux. Until
+    /// that arrives, a slow link looks the same.
+    private var newClientGrace: TimeInterval?
+    /// Panes selected here, by window, that tmux did not acknowledge.
+    private var unansweredPaneSelections: [Int: Int] = [:]
+    /// `viewer_state` until the next tmux client announces itself.
+    private static let viewerAwaitsClient: UInt8 = 5
 
     // MARK: - Recovery watchdog (always-on)
 
@@ -428,6 +496,9 @@ final class TmuxController {
     /// Close the gateway tab instead of reselecting it on `%exit`. (id=tmux-tab-close-action)
     var closeGatewayTabAfterDetach = false
 
+    /// Set while the gateway's app window is torn down.
+    private var closingHostWindowId: String?
+
     init(
         tabsModel: TabsModel,
         app: ghostty_app_t,
@@ -444,7 +515,7 @@ final class TmuxController {
         self.ownerTerminalUUID = ownerTerminalUUID
 
         Self.controllersByOwnerSurface[Int(bitPattern: ownerSurface)] = WeakController(self)
-        ghosttyApp.setTmuxSurfaceContentEventsEnabled(
+        ghosttyApp.setSurfaceContentEventsEnabled(
             true,
             interestID: contentEventInterestID)
 
@@ -528,7 +599,7 @@ final class TmuxController {
         // Idempotent safety net for when cleanup() was missed.
         let interestID = contentEventInterestID
         Task { @MainActor in
-            Ghostty.App.shared?.setTmuxSurfaceContentEventsEnabled(
+            Ghostty.App.shared?.setSurfaceContentEventsEnabled(
                 false,
                 interestID: interestID)
         }
@@ -626,7 +697,31 @@ final class TmuxController {
 
         // Skip identical full-topology re-emits; re-applying re-pushes sizes and
         // loops via %layout-change. ROOTSHELL-TMUX (id=tmux-reconcile-dedup)
-        let isFullTopology = ops.first == .syncBegin
+        var isFullTopology = false
+        if case let .syncBegin(client)? = ops.first {
+            isFullTopology = true
+            var windowIds: Set<Int> = []
+            var windowOfPane: [Int: Int] = [:]
+            for op in ops {
+                switch op {
+                case let .ensureWindow(windowId, _, _, _): windowIds.insert(windowId)
+                case let .ensurePane(windowId, paneId, _, _): windowOfPane[paneId] = windowId
+                default: break
+                }
+            }
+            // An empty topology is control mode ending, not a new client.
+            if client != adoptedClient, !windowIds.isEmpty {
+                let isFirst = adoptedClient == nil && !showsLastClient
+                adoptedClient = client
+                // Input and commands sent before this were for the last one.
+                ghostty_surface_tmux_adopt_client(ownerSurface, UInt(client))
+                for paneId in windowOfPane.keys {
+                    guard let surface = paneViews[paneId]?.surface else { continue }
+                    ghostty_surface_tmux_adopt_client(surface, UInt(client))
+                }
+                if !isFirst { didAdoptNewClient(windowIds: windowIds, windowOfPane: windowOfPane) }
+            }
+        }
         if isFullTopology, let last = lastAppliedTopologyOps, last == ops, topologyStateCoherent() {
             skippedDuplicateReconciles += 1
             if TmuxDebugLogger.shared.isEnabled {
@@ -721,12 +816,17 @@ final class TmuxController {
                 return
             }
             guard let self else { return }
-            defer { self.paneIdentityRefreshTask = nil }
+            defer {
+                self.paneIdentityRefreshTask = nil
+                self.linkAwaitsResumeReply = false
+            }
             guard !Task.isCancelled,
                   !Ghostty.isAppBackgroundedAtomic,
                   !self.didEnd, !self.isDetaching, !self.ownerSurfaceFreed else { return }
 
             guard let identities = try? await self.paneDisplayIdentities() else { return }
+            self.link.confirm()
+            if !self.transportDown { self.answeredSinceReconnect = true }
             for (paneID, identity) in identities {
                 guard let view = self.paneViews[paneID] else { continue }
                 if view.tmuxReportedPaneTitle != identity.title {
@@ -754,11 +854,130 @@ final class TmuxController {
                 controller.paneIdentityRefreshTask = nil
             } else {
                 controller.schedulePaneIdentityRefresh(after: .milliseconds(150))
+                controller.verifyLinkAfterResume()
                 controller.refreshPushRouteServerIdentity()
             }
         }
         for key in staleKeys {
             controllersByOwnerSurface.removeValue(forKey: key)
+        }
+    }
+
+    /// `clientSurvives`: tmux runs on behind the connection, as on a serial
+    /// console. `mayStartTmux`: the profile can bring `tmux -CC` back by itself.
+    func gatewayReconnectionChanged(
+        _ state: ReconnectionManager.State, clientSurvives: Bool, mayStartTmux: Bool
+    ) {
+        guard !didEnd, !ownerSurfaceFreed else { return }
+        switch state {
+        case .disconnected, .waitingToReconnect, .reconnecting:
+            transportDown = true
+            answeredSinceReconnect = false
+            link.suspect(.reconnecting)
+            guard !clientSurvives else { break }
+            showsLastClient = true
+            holdHiddenEdits()
+            ghostty_surface_tmux_link_lost(ownerSurface)
+        case .connected:
+            guard transportDown else { return }
+            transportDown = false
+            linkLastEvents = nil
+            if clientSurvives {
+                // Whatever it printed meanwhile is lost.
+                resetForDiscard(outputLines: 0, outputBytes: 0)
+                schedulePaneIdentityRefresh(after: .milliseconds(150))
+            } else {
+                newClientDeadline = Date().addingTimeInterval(60)
+                newClientGrace = mayStartTmux ? 20 : 5
+            }
+        case .manualReconnectRequired, .failed:
+            link.fail()
+        case .idle:
+            break
+        }
+        TmuxDebugLogger.shared.event("LINK", "transportDown=\(transportDown) lastClient=\(showsLastClient) gw=\(uuidPrefix)")
+    }
+
+    /// What the old client knew has to be told again, and the server may have
+    /// restarted, which makes its old identity match reused pane ids.
+    private func didAdoptNewClient(windowIds: Set<Int>, windowOfPane: [Int: Int]) {
+        showsLastClient = false
+        answeredSinceReconnect = true
+        newClientDeadline = nil
+        link.confirm()
+        muteRecapture()
+        // First, or the first window's size would shrink the others to 80x24.
+        if let size = lastPushedGlobalSize {
+            lastPushedGlobalSize = nil
+            pushGlobalClientSize(cols: size.cols, rows: size.rows)
+        }
+        for (windowId, size) in lastPushedWindowSize where windowIds.contains(windowId) {
+            lastPushedWindowSize.removeValue(forKey: windowId)
+            pushWindowSize(windowId: windowId, cols: size.cols, rows: size.rows)
+        }
+        // Before this topology's focus moves the keyboard back. The selected
+        // window goes last, since each of these also makes its window current.
+        // On a restarted server this only confirms the pane shown focused here.
+        let selections = unansweredPaneSelections
+            .filter { windowOfPane[$0.value] == $0.key }
+            .filter { windowTabs[$0.key]?.focusedPane?.asTerminal?.tmuxPaneBinding?.paneId == $0.value }
+            .sorted { !isActiveWindow(windowId: $0.key) && isActiveWindow(windowId: $1.key) }
+        unansweredPaneSelections = [:]
+        for (windowId, paneId) in selections {
+            requestLocalSelectPane(windowId: windowId, paneId: paneId)
+        }
+        holdHiddenEdits()
+        cachedSessions = []
+        refreshSessionsCache()
+        invalidatePushRouteServerIdentity()
+        refreshPushRouteServerIdentity()
+        if let currentSessionId {
+            confirmHiddenWindows(forSessionId: currentSessionId)
+        }
+        schedulePaneIdentityRefresh(after: .milliseconds(150))
+        NotificationCenter.default.post(name: .tmuxClientDidChange, object: ownerTerminalUUID)
+    }
+
+    private func verifyLinkAfterResume() {
+        if transportDown {
+            if link.shown != .failed { link.suspect(.reconnecting, resuming: true) }
+            return
+        }
+        linkLastEvents = nil
+        linkWasUnanswered = false
+        linkAwaitsResumeReply = paneIdentityRefreshTask != nil
+        if isActive, linkAwaitsResumeReply { link.suspect(.unanswered, resuming: true) }
+        // Only here: in use, a short silence is as likely a slow link, which
+        // reconnecting makes worse, over and over.
+        replaceableSession?.reconnectIfSilent { [weak self] in self?.isActive == true }
+    }
+
+    /// The connection, if replacing it loses nothing: tmux keeps the session
+    /// and the profile starts `tmux -CC` again instead of leaving a shell.
+    private var replaceableSession: CitadelSSHSession? {
+        guard let view = ownGatewayView(), view.connectionConfig.sshConfig?.startsTmuxControlMode == true else { return nil }
+        return view.session as? CitadelSSHSession
+    }
+
+    /// Silence alone says nothing: an idle tmux is quiet. A command (every
+    /// keystroke is one) still waiting a whole tick later, with nothing at all
+    /// received meanwhile, does.
+    private func evaluateLink(_ snap: ghostty_tmux_debug_snapshot_s) {
+        guard isActive, !linkAwaitsResumeReply else { return }
+        let events = snap.total_blocks &+ snap.total_notifications &+ snap.total_output_events
+        let unanswered = snap.sent_fifo_depth > 0 || snap.viewer_state == 2
+            || snap.viewer_state == Self.viewerAwaitsClient
+        defer {
+            linkLastEvents = events
+            linkWasUnanswered = unanswered
+        }
+        guard let last = linkLastEvents else { return }
+        if events != last {
+            link.confirm()
+        } else if unanswered, linkWasUnanswered {
+            link.suspect(.unanswered)
+            // Its answer ends the suspicion before a live link shows a banner.
+            if link.shown == nil { schedulePaneIdentityRefresh(after: .zero) }
         }
     }
 
@@ -805,7 +1024,7 @@ final class TmuxController {
     /// Logs ids and counts only; titles are redacted.
     private func logApplyOp(_ op: TmuxReconcileOp, _ dbg: TmuxDebugLogger) {
         switch op {
-        case .syncBegin: dbg.op("syncBegin")
+        case let .syncBegin(client): dbg.op("syncBegin client=\(client)")
         case .syncEnd: dbg.op("syncEnd")
         case let .ensureWindow(w, width, height, index):
             dbg.op("ensureWindow", [("win", w), ("cols", width), ("rows", height), ("idx", index)])
@@ -1071,7 +1290,9 @@ final class TmuxController {
     }
 
     /// Commit a picker selection, using stable pane IDs from its frozen layout.
-    func requestZoomPane(windowID: Int, paneID: Int, expectedPaneIDs: Set<Int>) {
+    /// False when it was turned down on the spot, as while the window's last
+    /// one is still waiting for its answer.
+    func requestZoomPane(windowID: Int, paneID: Int, expectedPaneIDs: Set<Int>) -> Bool {
         requestPaneSelection(windowID: windowID, paneID: paneID, sourcePaneID: nil, expectedPaneIDs: expectedPaneIDs)
     }
 
@@ -1081,7 +1302,8 @@ final class TmuxController {
                              expectedPaneIDs: expectedPaneIDs)
     }
 
-    private func requestPaneSelection(windowID: Int, paneID: Int, sourcePaneID: Int?, expectedPaneIDs: Set<Int>) {
+    @discardableResult
+    private func requestPaneSelection(windowID: Int, paneID: Int, sourcePaneID: Int?, expectedPaneIDs: Set<Int>) -> Bool {
         guard isActive, !paneZoomSelectionWindows.contains(windowID),
               let tab = windowTabs[windowID], !tab.paneMove.isPending,
               let layout = appliedLayout(for: windowID),
@@ -1093,8 +1315,12 @@ final class TmuxController {
               paneViews[paneID]?.tmuxPaneBinding?.windowId == windowID,
               let pane = paneViews[sourcePaneID ?? paneID], pane.tmuxPaneBinding?.windowId == windowID,
               sourcePaneID == nil || tab.focusedTerminal === pane
-        else { return }
+        else { return false }
         paneZoomSelectionWindows.insert(windowID)
+        let focusRevision = (modelContainingTab(id: tab.id) ?? tabsModel).userPaneFocusRevision
+        // A local pane gives up the focus now, so that going back to it before
+        // the answer counts as a newer choice.
+        if tab.hasFocusedLocalPane { focusPane(pane, in: tab) }
         Task { @MainActor [weak self, weak tab, weak pane] in
             guard let self else { return }
             defer { self.paneZoomSelectionWindows.remove(windowID) }
@@ -1124,16 +1350,19 @@ final class TmuxController {
                 } else {
                     try await TmuxPaneZoomCommand.zoom(windowID: windowID, paneID: paneID, send: send)
                 }
+                // A pane chosen while this was on its way keeps the focus.
+                let model = self.modelContainingTab(id: tab.id) ?? self.tabsModel
                 guard self.isActive, self.windowTabs[windowID] === tab,
                       pane.tmuxPaneBinding?.windowId == windowID,
                       sourcePaneID == nil || tab.focusedTerminal === pane,
-                      (self.modelContainingTab(id: tab.id) ?? self.tabsModel).selectedTabID == tab.id
+                      model.selectedTabID == tab.id, model.userPaneFocusRevision == focusRevision
                 else { return }
                 self.focusPane(pane, in: tab)
             } catch {
                 TmuxDebugLogger.shared.event("LAYOUT", "pane selection failed: \(error)")
             }
         }
+        return true
     }
 
     /// Resolves against server topology; if the boundary vanished mid-gesture,
@@ -1695,6 +1924,7 @@ final class TmuxController {
     /// still hit the gate. ROOTSHELL-TMUX (id=tmux-focus-echo-gate)
     func requestLocalSelectPane(windowId: Int, paneId: Int) {
         let token = localFocusGate.noteSent(windowId: windowId, paneId: paneId)
+        unansweredPaneSelections[windowId] = paneId
         Task { @MainActor [weak self] in
             guard let self else { return }
             if !self.didEnd, !self.isDetaching, !self.ownerSurfaceFreed {
@@ -1708,7 +1938,16 @@ final class TmuxController {
                         UInt(data.count))
                 }
             }
-            _ = try? await self.sendCommandWithReply("select-pane -t %\(paneId)", timeout: .seconds(3))
+            var answered = true
+            do {
+                _ = try await self.sendCommandWithReply("select-pane -t %\(paneId)", timeout: .seconds(3))
+            } catch TmuxCommandError.serverError {
+            } catch {
+                answered = false
+            }
+            if answered, self.unansweredPaneSelections[windowId] == paneId {
+                self.unansweredPaneSelections[windowId] = nil
+            }
             self.raiseIfFloating(windowId: windowId, paneId: paneId)
             TmuxReconcileSerializer.shared.enqueue { [weak self] in
                 self?.localFocusGate.noteCompleted(token)
@@ -1738,7 +1977,15 @@ final class TmuxController {
                 return (hostId, (model.tabs.map(\.id), selectedID, successorID))
             })
 
-        for tab in windowsToRemove.values {
+        for (windowId, tab) in windowsToRemove {
+            // Closing local panes inside scene teardown can wedge UIKit. The window
+            // cleans up its own tabs; one pending close already left its list.
+            if let closingHostWindowId, hostWindowId(forWindowId: windowId) == closingHostWindowId {
+                if !hostTabsModel(forWindowId: windowId).tabs.contains(where: { $0 === tab }) {
+                    DispatchQueue.main.async { tab.closeMultiplexerLocalPanes() }
+                }
+                continue
+            }
             tab.playCloseEffect()
             tab.closeMultiplexerLocalPanes()
         }
@@ -1776,7 +2023,7 @@ final class TmuxController {
         let prunedHidden = hiddenWindowIds.subtracting(windowIds)
         if !prunedHidden.isEmpty {
             hiddenWindowIds.subtract(prunedHidden)
-            if !windowIds.isEmpty && !didEnd && !isDetaching {
+            if !windowIds.isEmpty && !didEnd && !isDetaching && !hiddenWindowsUnconfirmed {
                 persistHiddenWindowsToServer()
                 saveHiddenMirror()
             }
@@ -1795,6 +2042,7 @@ final class TmuxController {
         TmuxDebugLogger.shared.event("PRUNE", "removedPanes=\(priorPaneCount - paneViews.count) removedWindows=\(priorWindowCount - windowTabs.count) windowsRemaining=\(windowTabs.count)")
         if hadWindows && windowTabs.isEmpty && !didEnd {
             didEnd = true
+            link.end()
             releaseContentEventInterest()
             paneIdentityRefreshTask?.cancel()
             paneIdentityRefreshTask = nil
@@ -1826,7 +2074,8 @@ final class TmuxController {
                             NotificationCenter.default.post(name: .closeSplit, object: gatewayView)
                         }
                     }
-                } else if let model = modelContainingTab(id: gatewayTab.id),
+                } else if closingHostWindowId == nil,
+                          let model = modelContainingTab(id: gatewayTab.id),
                           model.selectedTab == nil || model.selectedTabID == gatewayTab.id {
                     selectTab(gatewayTab.id)
                     // The tmux group dissolved; rescope to the gateway's new group.
@@ -1860,7 +2109,7 @@ final class TmuxController {
 
         // Safety net for a selection still pointing at a removed tab.
         let repairHostIds = hostIdsBeforePrune.union(windowHostIds.values)
-        for hostId in repairHostIds {
+        for hostId in repairHostIds where hostId != closingHostWindowId {
             guard let model = TerminalWindowRegistry.tabsModel(for: hostId)
                 ?? TmuxWindowRegistry.tabsModel(for: hostId) else { continue }
             let before = model.selectedTabID
@@ -1929,6 +2178,14 @@ final class TmuxController {
         prune(windowIds: [], paneIds: [])
     }
 
+    /// The app window hosting the gateway is being torn down. Like `forceQuit`,
+    /// but leaves that window's focus and non-terminal panes to its own cleanup.
+    /// ROOTSHELL-TMUX (id=tmux-gateway-close-cascade)
+    func hostWindowWillClose() {
+        closingHostWindowId = baseWindowId
+        forceQuit()
+    }
+
     private func ownGatewayView() -> Ghostty.TerminalView? {
         guard weakTabsModel != nil else { return nil }
         return ownGatewayTab()?.splitTree.terminalLeaves.first { $0.tmuxController === self }
@@ -1974,35 +2231,34 @@ final class TmuxController {
     /// across config reloads, so a delta would drift when the base changes.
     private var windowFontSize: [Int: Double] = [:]
 
-    func changeFontSize(windowId: Int, delta: Int) {
-        guard delta != 0, let ghosttyApp else { return }
-        let base = windowFontSize[windowId] ?? FontManager.shared.currentFontSize
-        let next = min(max(base + Double(delta), 1), 255)
-        let effectiveDelta = Int((next - base).rounded())
-        guard effectiveDelta != 0 else { return }
-        windowFontSize[windowId] = next
-        windowTabs[windowId]?.tmuxFontSizeOverride = next
-        for view in paneViews.values
-        where view.tmuxPaneBinding?.windowId == windowId {
-            if let surface = view.surface {
-                ghosttyApp.changeFontSize(surface: surface, delta: effectiveDelta)
-            }
-        }
+    /// `completion` runs once every pane has the size.
+    func setFontSize(windowId: Int, points: Double, completion: (@MainActor @Sendable (Bool) -> Void)? = nil) {
+        windowFontSize[windowId] = points
+        windowTabs[windowId]?.tmuxFontSizeOverride = points
+        applyFontSize(points, toWindow: windowId, completion: completion)
     }
 
     /// Not `reset_font_size`: that restores each pane's own creation size.
     func resetFontSize(windowId: Int) {
-        guard let ghosttyApp, let current = windowFontSize[windowId] else { return }
+        guard windowFontSize[windowId] != nil else { return }
         windowFontSize[windowId] = nil
         windowTabs[windowId]?.tmuxFontSizeOverride = nil
-        let delta = Int((FontManager.shared.currentFontSize - current).rounded())
-        guard delta != 0 else { return }
-        for view in paneViews.values
-        where view.tmuxPaneBinding?.windowId == windowId {
-            if let surface = view.surface {
-                ghosttyApp.changeFontSize(surface: surface, delta: delta)
-            }
+        applyFontSize(FontManager.shared.currentFontSize, toWindow: windowId)
+    }
+
+    private func applyFontSize(
+        _ points: Double, toWindow windowId: Int, completion: (@MainActor @Sendable (Bool) -> Void)? = nil
+    ) {
+        let surfaces = paneViews.values
+            .filter { $0.tmuxPaneBinding?.windowId == windowId }
+            .compactMap(\.surface)
+        guard let ghosttyApp, let last = surfaces.last else {
+            completion?(false)
+            return
         }
+        // Applied in order, so the last pane's completion covers them all.
+        for surface in surfaces.dropLast() { ghosttyApp.setFontSize(surface: surface, points: points) }
+        ghosttyApp.setFontSize(surface: last, points: points, completion: completion)
     }
 
     func overrideFontSize(forWindowId windowId: Int) -> Double? {
@@ -2414,9 +2670,10 @@ final class TmuxController {
         }
         TerminalWindowRegistry.refreshSelectionAfterMutation(in: hostId, allowFocus: true)
 
+        let client = adoptedClient
         Task { @MainActor [weak self] in
             guard let self else { return }
-            guard !self.didEnd, !self.isDetaching, !self.ownerSurfaceFreed,
+            guard !self.didEnd, !self.isDetaching, !self.ownerSurfaceFreed, self.adoptedClient == client,
                   self.ghosttyApp?.surfaceView(for: self.ownerSurface)?.uuid == self.ownerTerminalUUID else {
                 self.restorePendingWindowClose(windowId: windowId, request: request)
                 return
@@ -2686,7 +2943,7 @@ final class TmuxController {
     private func releaseContentEventInterest() {
         guard holdsContentEventInterest else { return }
         holdsContentEventInterest = false
-        ghosttyApp?.setTmuxSurfaceContentEventsEnabled(
+        ghosttyApp?.setSurfaceContentEventsEnabled(
             false,
             interestID: contentEventInterestID)
     }
@@ -2718,12 +2975,14 @@ final class TmuxController {
     private func evaluateRecovery() {
         // ROOTSHELL-TMUX (id=tmux-gateway-surface-freed)
         guard !didEnd, !ownerSurfaceFreed else { stopRecoveryWatchdog(); return }
-        // Awaiting the force-exit teardown reconcile.
-        guard !recoveryGaveUp else { return }
 
         // Must run for all users, so it lives here rather than in the debug heartbeat.
+        // It also re-sends a dropped teardown, so it goes on after giving up.
         // ROOTSHELL-TMUX (id=tmux-flush-deferred-always-on)
         ghostty_surface_tmux_flush_deferred(ownerSurface)
+
+        // Awaiting the force-exit teardown reconcile.
+        guard !recoveryGaveUp else { return }
 
         var snap = ghostty_tmux_debug_snapshot_s()
         guard ghostty_surface_tmux_debug_snapshot(ownerSurface, &snap) else {
@@ -2756,13 +3015,14 @@ final class TmuxController {
         }
 
         // Backgrounded, the read thread is frozen and looks wedged but will thaw:
-        // reset counters and never escalate.
+        // reset counters and never escalate. Nor is there anyone to probe while
+        // the transport is down.
         // ROOTSHELL-TMUX (id=tmux-bg-escalation-guard, id=tmux-blackout-escalation)
-        if Ghostty.isTransportFrozenByBackground {
+        if Ghostty.isTransportFrozenByBackground || transportDown {
             if snap.command_in_flight == 1, snap.ms_since_last_block >= Self.recoveryStallMs {
                 TmuxDebugLogger.shared.event(
                     "RECOVER",
-                    "escalation suppressed (backgrounded) sinceBlockMs=\(snap.ms_since_last_block) "
+                    "escalation suppressed (\(transportDown ? "transport down" : "backgrounded")) sinceBlockMs=\(snap.ms_since_last_block) "
                     + "cmdKind=\(snap.in_flight_cmd_kind) rdSite=\(snap.read_thread_site) gw=\(uuidPrefix)")
             }
             recoveryBlackoutTicks = 0
@@ -2776,6 +3036,8 @@ final class TmuxController {
             recoveryLastProtocolEvents = snap.total_blocks &+ snap.total_notifications &+ snap.total_output_events
             return
         }
+        evaluateLink(snap)
+
         // First foreground tick after a background (even one no tick observed):
         // reset budgets and arm the grace. ROOTSHELL-TMUX (id=tmux-bg-escalation-guard)
         let bgEpoch = LifecycleEpoch.shared.background
@@ -2800,6 +3062,22 @@ final class TmuxController {
         if let grace = recoveryForegroundGraceUntil {
             guard Date() >= grace else { return }
             recoveryForegroundGraceUntil = nil
+        }
+
+        // Whatever reads the new connection, it is not tmux yet: write nothing,
+        // and if tmux never starts, end control mode on our side only.
+        if snap.viewer_state == Self.viewerAwaitsClient {
+            let hasOutput = (ownGatewayView()?.session as? CitadelSSHSession)?.hasReceivedOutput != false
+            if hasOutput, let grace = newClientGrace {
+                newClientGrace = nil
+                newClientDeadline = Date().addingTimeInterval(grace)
+            }
+            if let deadline = newClientDeadline, Date() >= deadline {
+                if !hasOutput, replaceableSession?.reconnect() == true { return }
+                TmuxDebugLogger.shared.event("RECOVER", "no tmux client on the new connection; ending gw=\(uuidPrefix)")
+                ghostty_surface_tmux_end_without_client(ownerSurface)
+            }
+            return
         }
 
         // Re-probe a resync with no block reply. tsshd's input discard after a
@@ -2905,7 +3183,10 @@ final class TmuxController {
                     + "(sinceBlockMs=\(snap.ms_since_last_block) sinceOutMs=\(snap.ms_since_last_output) "
                     + "sinceNotifMs=\(snap.ms_since_last_notification) rdSite=\(snap.read_thread_site) "
                     + "rdPane=\(snap.read_site_pane_id) rdEnterAgeMs=\(snap.ms_since_read_enter)); "
-                    + "force-exit gw=\(uuidPrefix)")
+                    + "giving up gw=\(uuidPrefix)")
+                recoveryBlackoutTicks = 0
+                // Keep the tabs if a new connection can bring tmux back.
+                if isActive, replaceableSession?.reconnect() == true { return }
                 forceExitControlMode()
                 return
             }
@@ -2974,16 +3255,21 @@ final class TmuxController {
         ResumeDebugLogger.shared.log(
             "[\(uuidPrefix)] tmux -CC output discard (lines=\(outputLines) bytes=\(outputBytes)) "
             + "→ active-first surface reset preferredWindow=\(preferredWindowId.map(String.init) ?? "server-active")")
-        // Panes inherit the gateway's suppression via parentUUID.
-        TerminalBellSuppressor.suppress(
-            ownerTerminalUUID, for: TerminalBellSuppressor.forcedRedraw)
-        // Pane views are reused, so agent monitors would read the recapture as new input.
-        TerminalBellSuppressor.suppressRebuild(ownerTerminalUUID)
+        muteRecapture()
         if let preferredWindowId, preferredWindowId >= 0 {
             ghostty_surface_tmux_reset_prioritized(ownerSurface, UInt(preferredWindowId))
         } else {
             ghostty_surface_tmux_reset(ownerSurface)
         }
+    }
+
+    /// A recapture of every pane is coming, which is not news to anyone.
+    private func muteRecapture() {
+        // Panes inherit the gateway's suppression via parentUUID.
+        TerminalBellSuppressor.suppress(
+            ownerTerminalUUID, for: TerminalBellSuppressor.forcedRedraw)
+        // Pane views are reused, so agent monitors would read the recapture as new input.
+        TerminalBellSuppressor.suppressRebuild(ownerTerminalUUID)
     }
 
     /// Emits a STATE line (Swift counters) and a ZIG line (core snapshot).
@@ -3781,53 +4067,87 @@ extension Ghostty.TerminalView {
         sendTmuxCommand("clear-history -t %\(binding.paneId)\n", to: binding.parentSurface)
     }
 
-    /// Non-tmux surfaces only; records the absolute size for restoration.
+    /// The size this pane's text is drawn at.
     @MainActor
-    func changeLocalFontSize(delta: Int) {
-        guard delta != 0, let surface, let ghosttyApp else { return }
-        let base = fontSizeOverride ?? FontManager.shared.currentFontSize
-        let next = min(max(base + Double(delta), 1), 255)
-        let effectiveDelta = Int((next - base).rounded())
-        guard effectiveDelta != 0 else { return }
-        fontSizeOverride = next
-        ghosttyApp.changeFontSize(surface: surface, delta: effectiveDelta)
+    var displayedFontSize: Double {
+        if let (controller, windowId) = tmuxFontTarget {
+            return controller.overrideFontSize(forWindowId: windowId) ?? FontManager.shared.currentFontSize
+        }
+        return rexTargetFitFontSize ?? fontSizeOverride ?? FontManager.shared.currentFontSize
+    }
+
+    /// One key press: 5%, or `points` when the binding names an amount.
+    @MainActor
+    func stepFontSize(larger: Bool, points: Double? = nil) {
+        guard surface != nil, ghosttyApp != nil else { return }
+        setPaneFontSize(TerminalFontZoom.stepped(displayedFontSize, larger: larger, points: points))
+        updatePTYSizeAfterFontChange()
+    }
+
+    /// Sizes this pane, or its whole tmux window together, and records the
+    /// size for restoration. `completion` runs once the change is applied.
+    @MainActor
+    func setPaneFontSize(_ points: Double, completion: (@MainActor @Sendable (Bool) -> Void)? = nil) {
+        guard points != displayedFontSize, let surface, let ghosttyApp else {
+            completion?(false)
+            return
+        }
+        if let (controller, windowId) = tmuxFontTarget {
+            controller.setFontSize(windowId: windowId, points: points, completion: completion)
+            return
+        }
+        if let fit = rexTargetFitFontSize {
+            // Another client's grid caps the text here: it can only shrink.
+            guard points < fit else {
+                completion?(false)
+                return
+            }
+            fontSizeOverride = points
+            endRexFontFit()
+        } else {
+            fontSizeOverride = points
+        }
+        ghosttyApp.setFontSize(surface: surface, points: points, completion: completion)
     }
 
     @MainActor
-    func resetLocalFontSize() {
+    func resetPaneFontSize() {
         guard let surface, let ghosttyApp else { return }
-        fontSizeOverride = nil
-        ghosttyApp.resetFontSize(surface: surface)
+        if let (controller, windowId) = tmuxFontTarget {
+            controller.resetFontSize(windowId: windowId)
+        } else {
+            fontSizeOverride = nil
+            endRexFontFit()
+            ghosttyApp.resetFontSize(surface: surface)
+        }
+        updatePTYSizeAfterFontChange()
     }
 
-    /// New surfaces start at the global size, so step by `override - currentGlobal`.
+    /// Ghostty recalculates the grid off the main thread.
+    @MainActor
+    private func updatePTYSizeAfterFontChange() {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            self?.updatePTYSize()
+        }
+    }
+
+    /// New surfaces start at the global size.
     @MainActor
     func applyRestoredFontSizeOverrideIfNeeded() {
-        guard let target = fontSizeOverride else { return }
-        let delta = Int((target - FontManager.shared.currentFontSize).rounded())
-        guard delta != 0, let surface, let ghosttyApp else { return }
-        ghosttyApp.changeFontSize(surface: surface, delta: delta)
+        guard let target = fontSizeOverride, target != FontManager.shared.currentFontSize,
+              let surface, let ghosttyApp else { return }
+        ghosttyApp.setFontSize(surface: surface, points: target)
     }
 
-    /// Changes every pane of this tmux window together. False for non-tmux views.
+    /// The tmux window whose panes share one size. Nil for non-tmux views.
     @MainActor
-    func applyTmuxWindowFontSize(delta: Int) -> Bool {
+    private var tmuxFontTarget: (controller: TmuxController, windowId: Int)? {
         guard isTmuxPane, let binding = tmuxPaneBinding,
               let controller = TmuxController.controller(forOwnerSurface: binding.parentSurface),
               controller.isActive
-        else { return false }
-        controller.changeFontSize(windowId: binding.windowId, delta: delta)
-        return true
-    }
-
-    @MainActor
-    func resetTmuxWindowFontSize() -> Bool {
-        guard isTmuxPane, let binding = tmuxPaneBinding,
-              let controller = TmuxController.controller(forOwnerSurface: binding.parentSurface),
-              controller.isActive
-        else { return false }
-        controller.resetFontSize(windowId: binding.windowId)
-        return true
+        else { return nil }
+        return (controller, binding.windowId)
     }
 
     /// Queues a newline-terminated command on the gateway's FIFO; the core copies it.

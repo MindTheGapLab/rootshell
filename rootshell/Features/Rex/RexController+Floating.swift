@@ -82,6 +82,7 @@ extension RexController {
             throw RexActionFailure.refused("rootshell is not connected")
         }
         let pane = tab.focusedTerminal
+        let sourceHost = pane?.rexPaneBinding?.host
         let frame = FloatingPanes.cascadedFrame(after: window(of: tab)?.floatingLayers.count ?? 0, size: 0.6)
         let bounds = [frame.minX, frame.minY, frame.width, frame.height].map(Double.init)
         var directory: String?
@@ -89,7 +90,7 @@ extension RexController {
             directory = await refreshWorkingDirectory(for: binding) ?? pane?.rexWorkingDirectory
         }
         let response = channel.send("session.new_layer", RexNewLayer(
-            sessionId: sessionID, windowId: windowID, bounds: bounds, layout: .shell(cwd: directory)))
+            sessionId: sessionID, windowId: windowID, bounds: bounds, layout: .shell(cwd: directory, host: sourceHost)))
         try await focusNewPane(from: response, in: sessionID)
     }
 
@@ -264,6 +265,17 @@ extension RexController: FloatingPaneController {
             Double((cardFrame.minX - bounds.minX) / bounds.width), Double((cardFrame.minY - bounds.minY) / bounds.height),
             Double(cardFrame.width / bounds.width), Double(cardFrame.height / bounds.height),
         ]
-        requestMoveLayer(layerID, sessionID: sessionID, bounds: fractions, completion: completion)
+        requestMoveLayer(layerID, sessionID: sessionID, bounds: fractions) { [weak self, weak tab] accepted in
+            defer { completion(accepted) }
+            // Only an accepted resize chooses this client's grid. Recheck
+            // the layer because the tab can change while awaiting the reply.
+            guard accepted, start.size != cardFrame.size, let self, let tab, tab.rexSessionId == sessionID,
+                  let layer = self.window(of: tab)?.floatingLayers.first(where: { $0.layerId == layerID }) else { return }
+            for block in layer.blocks {
+                if let session = self.paneSessions[block.blockId], session.sessionID == sessionID {
+                    self.takeOwnership(of: session)
+                }
+            }
+        }
     }
 }
