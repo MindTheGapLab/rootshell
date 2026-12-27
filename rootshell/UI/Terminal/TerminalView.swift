@@ -619,6 +619,23 @@ extension Ghostty {
             }
         }
         var isRexPane: Bool { rexPaneBinding != nil }
+
+        // Server snapshots report availability independently of local focus.
+        // Restoring an available pane must preserve its current split dimming.
+        var isRexPaneUnavailable = false {
+            didSet { if oldValue != isRexPaneUnavailable { updatePaneOpacity() } }
+        }
+        var isDimmedInSplit = false {
+            didSet { if oldValue != isDimmedInSplit { updatePaneOpacity() } }
+        }
+
+        private func updatePaneOpacity() {
+            let focusOpacity = isDimmedInSplit ? SplitTreeHostingView.inactiveTerminalOpacity : 1
+            UIView.performWithoutAnimation {
+                self.alpha = self.isRexPaneUnavailable ? 0.55 : focusOpacity
+            }
+        }
+
         /// A terminal on a machine added to the core (`box/t7`): no file or
         /// exec route from here reaches its host.
         var isHerdrCoreMachinePane: Bool { herdrCorePaneBinding?.address.contains("/") == true }
@@ -3779,7 +3796,12 @@ extension Ghostty {
 
         static func firstResponder(in view: UIView) -> UIView? {
             if view.isFirstResponder { return view }
-            return view.subviews.lazy.compactMap { firstResponder(in: $0) }.first
+            // A lazy compactMap followed by first can evaluate the matching
+            // subtree twice at every level. Visit each view at most once.
+            for child in view.subviews {
+                if let responder = firstResponder(in: child) { return responder }
+            }
+            return nil
         }
 
         private func syncFocusForWindowStateChange(sceneIsDeactivating: Bool = false) {
@@ -4862,6 +4884,7 @@ extension Ghostty {
             if text == TerminalSequence.escape, dismissSessionDiscoveryIfPresented() {
                 return
             }
+            if text == "\n" || text == "\r", retryIfReconnectGaveUp() { return }
 
             // Skip if we already handled this key in pressesBegan (OPTION+key on Catalyst)
             // The text input system sends composed characters (e.g., 'å' for Option+a) separately
@@ -4941,10 +4964,14 @@ extension Ghostty {
             }
             commitKoreanCompositionIfNeeded(external: false)
 
-            // A typed key can be a shortcut: a toolbar Command chord, or the
-            // second key of a sequence. Dictation, in either delivery shape,
-            // and an input method's commit are text, so the key is judged
-            // before dictation phrases are rewritten.
+            // An IME can commit directly through insertText instead of
+            // unmarkText or replace. Only a confirmed toolbar chord should
+            // enter the normal typed-key path with its modifiers intact.
+            if markedTextString != nil, hasToolbarShortcutModifier,
+               TerminalCorrectionContext.isPrintable(text), !finishMarkedTextCommit(text) {
+                return
+            }
+
             let isTypedKey = text.count == 1 && dictationDeliveryDepth == 0 && correctionContext.dictation == nil
                 && markedTextString == nil
             if isTypedKey {

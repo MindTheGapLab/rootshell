@@ -244,6 +244,30 @@ struct SSHConfig: Codable, Hashable {
     /// nil for backward compat — old profiles decode fine without it.
     var keyResolutionHints: [String: KeyResolutionHint]? = nil
 
+    /// Runtime-only options of a local shell invocation, excluded from CodingKeys.
+    struct ShellOptions: Hashable, Sendable {
+        var addressFamily: String?
+        var batch = false
+        var strict = false
+        var compressionRequested = false
+        var quiet = false
+        var verbosity = 0
+        var noSession = false
+        var nullStdin = false
+        var noTTY = false
+    }
+    var shellOptions = ShellOptions()
+
+    var connectionDiagnostic: String? {
+        guard !shellOptions.quiet else { return nil }
+        var text = shellOptions.compressionRequested ? "Warning: SSH compression is unavailable. Continuing uncompressed.\n" : ""
+        guard shellOptions.verbosity > 0 else { return text.isEmpty ? nil : text }
+        text += "debug1: Connecting to \(host) port \(port) as \(username).\n"
+        if shellOptions.verbosity >= 2 { text += "debug2: \(jumpChain.count) jump host(s).\n" }
+        if shellOptions.verbosity >= 3 { text += "debug3: \(portForwardConfig.forwards.count) forward(s).\n" }
+        return text
+    }
+
     /// Remote command to execute via SSH exec request instead of interactive shell.
     /// Not persisted — remote commands are one-off from CLI parsing.
     /// Takes precedence over tmuxAutoEnable.
@@ -279,6 +303,9 @@ struct SSHConfig: Codable, Hashable {
 
         /// The authentication method for the jump host
         var authMethod: AuthMethod
+
+        /// Runtime only. Inherited from the invoking client during credential resolution.
+        var batchMode = false
 
         /// Additional keys to try if primary key fails (from default keys list)
         var fallbackKeyIDs: [UUID]? = nil
@@ -399,7 +426,8 @@ struct SSHConfig: Codable, Hashable {
             let password = try await SSHPasswordManager.shared.loadPassword(
                 host: host,
                 port: port,
-                username: username
+                username: username,
+                batchMode: shellOptions.batch
             )
             resolved.authMethod = .password(password)
             resolved.usedSavedPassword = true
@@ -408,11 +436,13 @@ struct SSHConfig: Codable, Hashable {
         // Resolve jump host auth if needed
         var chain = resolved.jumpChain
         for index in chain.indices {
+            chain[index].batchMode = shellOptions.batch
             guard case .savedPassword = chain[index].authMethod else { continue }
             let jumpPassword = try await SSHPasswordManager.shared.loadPassword(
                 host: chain[index].host,
                 port: chain[index].port,
-                username: chain[index].username
+                username: chain[index].username,
+                batchMode: shellOptions.batch
             )
             chain[index].authMethod = .password(jumpPassword)
             // History reads this flag as hop 1's; later hops are recorded per hop.
@@ -852,6 +882,30 @@ struct SSHConfig: Codable, Hashable {
             return baseMoshSessionCommand
         }
         return InitialDirectoryCommand.moshSessionCommand(directory: initialDirectory, wrapping: baseMoshSessionCommand)
+    }
+
+    /// Whether connecting runs something that may be `tmux -CC`, rather than
+    /// leaving the user at a shell.
+    var runsCommandOnConnect: Bool {
+        tmuxAutoEnable || muxResumeTarget != nil
+            || remoteCommand?.isEmpty == false || launchCommand?.isEmpty == false
+    }
+
+    /// Whether connecting is known to start `tmux -CC`. A script that does it
+    /// for the user cannot be recognized.
+    var startsTmuxControlMode: Bool {
+        if let muxResumeTarget { return muxResumeTarget.type == .tmux && muxResumeTarget.controlMode }
+        // A remote command leaves no shell to type a launch command into.
+        if let remoteCommand, !remoteCommand.isEmpty { return Self.startsTmuxControlMode(remoteCommand) }
+        if Self.startsTmuxControlMode(launchCommand) { return true }
+        guard tmuxAutoEnable, muxAutoStart(isMosh: false) != nil else { return false }
+        if let custom = Self.tmuxGlobalCustomCommand { return Self.startsTmuxControlMode(custom) }
+        return tmuxAutoMode == .control
+    }
+
+    private static func startsTmuxControlMode(_ command: String?) -> Bool {
+        let words = (command ?? "").split { !$0.isLetter && !$0.isNumber && !"-_./".contains($0) }
+        return words.contains("-CC") && words.contains { $0 == "tmux" || $0.hasSuffix("/tmux") }
     }
 
     /// Resolve the command and its fallback together. An explicit attachment,

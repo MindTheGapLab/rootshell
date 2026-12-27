@@ -130,6 +130,8 @@ final class SCPTransfer {
 
     let command: SCPParsedCommand
     let config: SSHConfig
+    /// Relative local paths resolve here. The process cwd is not the pane's.
+    let localWorkingDirectory: String
 
     private var sshClient: SSHClient?
     private var jumpClient: SSHClient?
@@ -150,9 +152,10 @@ final class SCPTransfer {
     /// Keyboard-interactive (RFC 4256) challenge callback (2FA/OTP/PAM). nil = cancel.
     var onKeyboardInteractiveChallenge: ((KeyboardInteractiveChallenge) async -> [String]?)?
 
-    init(command: SCPParsedCommand, config: SSHConfig) {
+    init(command: SCPParsedCommand, config: SSHConfig, localWorkingDirectory: String) {
         self.command = command
         self.config = config
+        self.localWorkingDirectory = localWorkingDirectory
     }
 
     /// Start the file transfer with terminal callbacks.
@@ -275,7 +278,7 @@ final class SCPTransfer {
         for source in command.sources {
             guard case .local(let localPath) = source else { continue }
 
-            let expandedPath = expandLocalPath(localPath)
+            let expandedPath = Self.expandLocalPath(localPath, relativeTo: localWorkingDirectory)
             let fileManager = FileManager.default
 
             // Check if source exists
@@ -288,11 +291,14 @@ final class SCPTransfer {
                 guard command.recursive else {
                     throw SCPError.recursiveRequiredForDirectory(path: localPath)
                 }
-                // Enumerate directory recursively
-                let files = try Self.enumerateLocalDirectory(expandedPath, validate: validateLocalPath)
-                let baseName = (expandedPath as NSString).lastPathComponent
+                // Enumerate directory recursively. Members have one slash after
+                // the root, so `dir/` must lose its own to keep `dir/file`.
+                var root = expandedPath
+                while root.count > 1, root.hasSuffix("/") { root.removeLast() }
+                let files = try Self.enumerateLocalDirectory(root, validate: validateLocalPath)
+                let baseName = (root as NSString).lastPathComponent
                 for file in files {
-                    let relativePath = String(file.dropFirst(expandedPath.count))
+                    let relativePath = String(file.dropFirst(root.count))
                     let destPath = joinRemotePath(remotePath, baseName + relativePath)
                     filesToUpload.append((file, destPath))
                 }
@@ -341,7 +347,7 @@ final class SCPTransfer {
             throw SCPError.invalidPath("Destination must be local for download")
         }
 
-        let expandedLocalPath = expandLocalPath(localPath)
+        let expandedLocalPath = Self.expandLocalPath(localPath, relativeTo: localWorkingDirectory)
 
         var isDir: ObjCBool = false
         let destinationIsDirectory = FileManager.default.fileExists(atPath: expandedLocalPath, isDirectory: &isDir) && isDir.boolValue
@@ -448,6 +454,38 @@ final class SCPTransfer {
 
     // MARK: - Single File Transfer
 
+    /// Both directions copy and preserve attributes using the same open
+    /// descriptors. No second path lookup after the local path checks.
+    private func copyContents(file: SFTPFile, handle: FileHandle) async throws {
+        let local = PipelinedTransfer.LocalFile(descriptor: handle.fileDescriptor, ownsDescriptor: false)
+        let remote = PipelinedTransfer.SendableSFTPFile(file: file)
+        let base = progress.bytesTransferred
+        let update: @MainActor (Int64) -> Void = { bytes in
+            self.progress.bytesTransferred = base + bytes
+            self.emitProgress()
+        }
+        switch command.direction {
+        case .upload:
+            var info = stat()
+            guard fstat(handle.fileDescriptor, &info) == 0 else {
+                throw PipelinedTransfer.LocalIOError(underlying: POSIXError.current)
+            }
+            try await PipelinedTransfer.copy(from: local, to: remote, size: UInt64(exactly: info.st_size),
+                                             options: command.transferOptions, onProgress: update)
+            if command.preserveTimestamps {
+                let modified = Date(timeIntervalSince1970: TimeInterval(info.st_mtimespec.tv_sec))
+                _ = try await remote.applyAttributes(mode: UInt32(info.st_mode), modified: modified)
+            }
+        case .download:
+            let attrs = try? await file.readAttributes()
+            try await PipelinedTransfer.copy(from: remote, to: local, size: attrs?.size,
+                                             options: command.transferOptions, onProgress: update)
+            if command.preserveTimestamps, let attrs {
+                _ = try await local.applyAttributes(mode: attrs.permissions, modified: attrs.accessModificationTime?.modificationTime)
+            }
+        }
+    }
+
     private func uploadFile(sftp: SFTPClient, localPath: String, remotePath: String) async throws {
         Self.logger.info("Uploading \(localPath) -> \(remotePath)")
 
@@ -481,13 +519,7 @@ final class SCPTransfer {
 
         // Stream data in chunks (pipelined for large files)
         do {
-            let fileSize = (try? FileManager.default.attributesOfItem(atPath: localPath)[.size]) as? UInt64
-            let baseBytesTransferred = progress.bytesTransferred
-            try await PipelinedTransfer.uploadFile(file: file, from: handle, fileSize: fileSize) { currentFileBytes in
-                self.progress.bytesTransferred = baseBytesTransferred + currentFileBytes
-                self.emitProgress()
-            }
-
+            try await copyContents(file: file, handle: handle)
             try await file.close()
         } catch is CancellationError {
             try? await file.close()
@@ -539,13 +571,7 @@ final class SCPTransfer {
 
         // Stream data in chunks (pipelined for large files)
         do {
-            let attrs = try? await file.readAttributes()
-            let baseBytesTransferred = progress.bytesTransferred
-            try await PipelinedTransfer.downloadFile(file: file, fileSize: attrs?.size, to: handle) { currentFileBytes in
-                self.progress.bytesTransferred = baseBytesTransferred + currentFileBytes
-                self.emitProgress()
-            }
-
+            try await copyContents(file: file, handle: handle)
             try await file.close()
         } catch is CancellationError {
             try? await file.close()
@@ -673,15 +699,10 @@ final class SCPTransfer {
         return path
     }
 
-    private func expandLocalPath(_ path: String) -> String {
-        if path.hasPrefix("~") {
-            return (path as NSString).expandingTildeInPath
-        }
-        if path.hasPrefix("/") {
-            return path
-        }
-        // Relative path - expand from current directory
-        return FileManager.default.currentDirectoryPath + "/" + path
+    /// The shell has already expanded `~`; one that remains was quoted. Keeps a
+    /// trailing slash, which makes a download destination a folder.
+    static func expandLocalPath(_ path: String, relativeTo directory: String) -> String {
+        path.hasPrefix("/") ? path : directory + "/" + path
     }
 
     private func joinLocalPath(_ base: String, _ component: String) -> String {

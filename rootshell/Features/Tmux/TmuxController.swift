@@ -58,7 +58,8 @@ private extension ConnectionConfig {
 /// A single tmux reconcile operation, decoded from the C op batch.
 /// `nonisolated` because it is produced on the off-main action callback thread.
 nonisolated enum TmuxReconcileOp: Equatable {
-    case syncBegin
+    /// `client` changes when another tmux client took over the gateway.
+    case syncBegin(client: Int)
     /// Dimensions in cells; `index` is the tmux window index, used for tab order.
     case ensureWindow(windowId: Int, width: Int, height: Int, index: Int)
     /// The viewer pointers are passed to ghostty_surface_new_tmux_pane.
@@ -76,7 +77,8 @@ nonisolated enum TmuxReconcileOp: Equatable {
 
     static func == (lhs: TmuxReconcileOp, rhs: TmuxReconcileOp) -> Bool {
         switch (lhs, rhs) {
-        case (.syncBegin, .syncBegin), (.syncEnd, .syncEnd): return true
+        case (.syncEnd, .syncEnd): return true
+        case let (.syncBegin(a), .syncBegin(b)): return a == b
         case let (.ensureWindow(a, b, c, g), .ensureWindow(d, e, f, h)): return a == d && b == e && c == f && g == h
         case let (.ensurePane(a, b, _, _), .ensurePane(c, d, _, _)): return a == c && b == d
         case let (.setLayout(a, b, e), .setLayout(c, d, f)): return a == c && b == d && e == f
@@ -131,7 +133,7 @@ nonisolated enum TmuxReconcileDecoder {
 
             switch cop.tag {
             case GHOSTTY_TMUX_OP_SYNC_BEGIN:
-                ops.append(.syncBegin)
+                ops.append(.syncBegin(client: Int(clamping: cop.client_generation)))
             case GHOSTTY_TMUX_OP_SYNC_END:
                 ops.append(.syncEnd)
             case GHOSTTY_TMUX_OP_ENSURE_WINDOW:
@@ -345,10 +347,22 @@ final class TmuxController {
     var replyTimeouts: [UInt32: Task<Void, Never>] = [:]
     /// ROOTSHELL-TMUX (id=tmux-focus-echo-gate)
     var localFocusGate = TmuxLocalFocusGate()
-    /// Last `list-sessions` result, read synchronously by context menus.
-    var cachedSessions: [TmuxControlSession] = []
+    /// Last `list-sessions` result, read synchronously by context menus, which
+    /// SwiftUI reuses until something they read reports a change.
+    var cachedSessions: [TmuxControlSession] {
+        get { sessionsCache.sessions }
+        set { if newValue != sessionsCache.sessions { sessionsCache.sessions = newValue } }
+    }
+    @Observable final class SessionsCache { var sessions: [TmuxControlSession] = [] }
+    private let sessionsCache = SessionsCache()
     /// Mirrors the attached session's `@hidden` option; reloaded on attach/switch.
     var hiddenWindowIds: Set<Int> = []
+    /// The set may come from an earlier server lifetime; don't write it back.
+    var hiddenWindowsUnconfirmed = false
+    /// Windows hidden or shown meanwhile, applied to the server's answer.
+    /// `server` names the server an id belongs to; nil is the current one.
+    var unconfirmedHiddenEdits: [Int: (isHidden: Bool, server: String?)] = [:]
+    var hiddenWindowsQuery: Task<Void, Never>?
     /// Armed by a local session switch so its focus op is treated like initial
     /// attach. Expires so a failed switch can't leave it armed.
     var pendingSessionSwitch = false
@@ -407,6 +421,25 @@ final class TmuxController {
     /// Everything received as of the last watchdog tick. Nil re-baselines.
     private var linkLastEvents: UInt64?
     private var linkWasUnanswered = false
+    /// The connection under the gateway is gone.
+    private var transportDown = false
+    /// Its tmux client went with it, and no other listed its windows yet. Those
+    /// on screen are the last client's; the next server may have given their
+    /// ids to others.
+    private(set) var showsLastClient = false
+    /// tmux answered since the last reconnect, or there was none yet.
+    private(set) var answeredSinceReconnect = true
+    /// The tmux client whose windows were applied last.
+    private var adoptedClient: Int?
+    /// When to conclude that the new connection leads to a shell, not to tmux.
+    private var newClientDeadline: Date?
+    /// How soon after its first output a shell would have started tmux. Until
+    /// that arrives, a slow link looks the same.
+    private var newClientGrace: TimeInterval?
+    /// Panes selected here, by window, that tmux did not acknowledge.
+    private var unansweredPaneSelections: [Int: Int] = [:]
+    /// `viewer_state` until the next tmux client announces itself.
+    private static let viewerAwaitsClient: UInt8 = 5
 
     // MARK: - Recovery watchdog (always-on)
 
@@ -664,7 +697,31 @@ final class TmuxController {
 
         // Skip identical full-topology re-emits; re-applying re-pushes sizes and
         // loops via %layout-change. ROOTSHELL-TMUX (id=tmux-reconcile-dedup)
-        let isFullTopology = ops.first == .syncBegin
+        var isFullTopology = false
+        if case let .syncBegin(client)? = ops.first {
+            isFullTopology = true
+            var windowIds: Set<Int> = []
+            var windowOfPane: [Int: Int] = [:]
+            for op in ops {
+                switch op {
+                case let .ensureWindow(windowId, _, _, _): windowIds.insert(windowId)
+                case let .ensurePane(windowId, paneId, _, _): windowOfPane[paneId] = windowId
+                default: break
+                }
+            }
+            // An empty topology is control mode ending, not a new client.
+            if client != adoptedClient, !windowIds.isEmpty {
+                let isFirst = adoptedClient == nil && !showsLastClient
+                adoptedClient = client
+                // Input and commands sent before this were for the last one.
+                ghostty_surface_tmux_adopt_client(ownerSurface, UInt(client))
+                for paneId in windowOfPane.keys {
+                    guard let surface = paneViews[paneId]?.surface else { continue }
+                    ghostty_surface_tmux_adopt_client(surface, UInt(client))
+                }
+                if !isFirst { didAdoptNewClient(windowIds: windowIds, windowOfPane: windowOfPane) }
+            }
+        }
         if isFullTopology, let last = lastAppliedTopologyOps, last == ops, topologyStateCoherent() {
             skippedDuplicateReconciles += 1
             if TmuxDebugLogger.shared.isEnabled {
@@ -769,6 +826,7 @@ final class TmuxController {
 
             guard let identities = try? await self.paneDisplayIdentities() else { return }
             self.link.confirm()
+            if !self.transportDown { self.answeredSinceReconnect = true }
             for (paneID, identity) in identities {
                 guard let view = self.paneViews[paneID] else { continue }
                 if view.tmuxReportedPaneTitle != identity.title {
@@ -805,11 +863,100 @@ final class TmuxController {
         }
     }
 
+    /// `clientSurvives`: tmux runs on behind the connection, as on a serial
+    /// console. `mayStartTmux`: the profile can bring `tmux -CC` back by itself.
+    func gatewayReconnectionChanged(
+        _ state: ReconnectionManager.State, clientSurvives: Bool, mayStartTmux: Bool
+    ) {
+        guard !didEnd, !ownerSurfaceFreed else { return }
+        switch state {
+        case .disconnected, .waitingToReconnect, .reconnecting:
+            transportDown = true
+            answeredSinceReconnect = false
+            link.suspect(.reconnecting)
+            guard !clientSurvives else { break }
+            showsLastClient = true
+            holdHiddenEdits()
+            ghostty_surface_tmux_link_lost(ownerSurface)
+        case .connected:
+            guard transportDown else { return }
+            transportDown = false
+            linkLastEvents = nil
+            if clientSurvives {
+                // Whatever it printed meanwhile is lost.
+                resetForDiscard(outputLines: 0, outputBytes: 0)
+                schedulePaneIdentityRefresh(after: .milliseconds(150))
+            } else {
+                newClientDeadline = Date().addingTimeInterval(60)
+                newClientGrace = mayStartTmux ? 20 : 5
+            }
+        case .manualReconnectRequired, .failed:
+            link.fail()
+        case .idle:
+            break
+        }
+        TmuxDebugLogger.shared.event("LINK", "transportDown=\(transportDown) lastClient=\(showsLastClient) gw=\(uuidPrefix)")
+    }
+
+    /// What the old client knew has to be told again, and the server may have
+    /// restarted, which makes its old identity match reused pane ids.
+    private func didAdoptNewClient(windowIds: Set<Int>, windowOfPane: [Int: Int]) {
+        showsLastClient = false
+        answeredSinceReconnect = true
+        newClientDeadline = nil
+        link.confirm()
+        muteRecapture()
+        // First, or the first window's size would shrink the others to 80x24.
+        if let size = lastPushedGlobalSize {
+            lastPushedGlobalSize = nil
+            pushGlobalClientSize(cols: size.cols, rows: size.rows)
+        }
+        for (windowId, size) in lastPushedWindowSize where windowIds.contains(windowId) {
+            lastPushedWindowSize.removeValue(forKey: windowId)
+            pushWindowSize(windowId: windowId, cols: size.cols, rows: size.rows)
+        }
+        // Before this topology's focus moves the keyboard back. The selected
+        // window goes last, since each of these also makes its window current.
+        // On a restarted server this only confirms the pane shown focused here.
+        let selections = unansweredPaneSelections
+            .filter { windowOfPane[$0.value] == $0.key }
+            .filter { windowTabs[$0.key]?.focusedPane?.asTerminal?.tmuxPaneBinding?.paneId == $0.value }
+            .sorted { !isActiveWindow(windowId: $0.key) && isActiveWindow(windowId: $1.key) }
+        unansweredPaneSelections = [:]
+        for (windowId, paneId) in selections {
+            requestLocalSelectPane(windowId: windowId, paneId: paneId)
+        }
+        holdHiddenEdits()
+        cachedSessions = []
+        refreshSessionsCache()
+        invalidatePushRouteServerIdentity()
+        refreshPushRouteServerIdentity()
+        if let currentSessionId {
+            confirmHiddenWindows(forSessionId: currentSessionId)
+        }
+        schedulePaneIdentityRefresh(after: .milliseconds(150))
+        NotificationCenter.default.post(name: .tmuxClientDidChange, object: ownerTerminalUUID)
+    }
+
     private func verifyLinkAfterResume() {
+        if transportDown {
+            if link.shown != .failed { link.suspect(.reconnecting, resuming: true) }
+            return
+        }
         linkLastEvents = nil
         linkWasUnanswered = false
         linkAwaitsResumeReply = paneIdentityRefreshTask != nil
         if isActive, linkAwaitsResumeReply { link.suspect(.unanswered, resuming: true) }
+        // Only here: in use, a short silence is as likely a slow link, which
+        // reconnecting makes worse, over and over.
+        replaceableSession?.reconnectIfSilent { [weak self] in self?.isActive == true }
+    }
+
+    /// The connection, if replacing it loses nothing: tmux keeps the session
+    /// and the profile starts `tmux -CC` again instead of leaving a shell.
+    private var replaceableSession: CitadelSSHSession? {
+        guard let view = ownGatewayView(), view.connectionConfig.sshConfig?.startsTmuxControlMode == true else { return nil }
+        return view.session as? CitadelSSHSession
     }
 
     /// Silence alone says nothing: an idle tmux is quiet. A command (every
@@ -819,6 +966,7 @@ final class TmuxController {
         guard isActive, !linkAwaitsResumeReply else { return }
         let events = snap.total_blocks &+ snap.total_notifications &+ snap.total_output_events
         let unanswered = snap.sent_fifo_depth > 0 || snap.viewer_state == 2
+            || snap.viewer_state == Self.viewerAwaitsClient
         defer {
             linkLastEvents = events
             linkWasUnanswered = unanswered
@@ -876,7 +1024,7 @@ final class TmuxController {
     /// Logs ids and counts only; titles are redacted.
     private func logApplyOp(_ op: TmuxReconcileOp, _ dbg: TmuxDebugLogger) {
         switch op {
-        case .syncBegin: dbg.op("syncBegin")
+        case let .syncBegin(client): dbg.op("syncBegin client=\(client)")
         case .syncEnd: dbg.op("syncEnd")
         case let .ensureWindow(w, width, height, index):
             dbg.op("ensureWindow", [("win", w), ("cols", width), ("rows", height), ("idx", index)])
@@ -1142,7 +1290,9 @@ final class TmuxController {
     }
 
     /// Commit a picker selection, using stable pane IDs from its frozen layout.
-    func requestZoomPane(windowID: Int, paneID: Int, expectedPaneIDs: Set<Int>) {
+    /// False when it was turned down on the spot, as while the window's last
+    /// one is still waiting for its answer.
+    func requestZoomPane(windowID: Int, paneID: Int, expectedPaneIDs: Set<Int>) -> Bool {
         requestPaneSelection(windowID: windowID, paneID: paneID, sourcePaneID: nil, expectedPaneIDs: expectedPaneIDs)
     }
 
@@ -1152,7 +1302,8 @@ final class TmuxController {
                              expectedPaneIDs: expectedPaneIDs)
     }
 
-    private func requestPaneSelection(windowID: Int, paneID: Int, sourcePaneID: Int?, expectedPaneIDs: Set<Int>) {
+    @discardableResult
+    private func requestPaneSelection(windowID: Int, paneID: Int, sourcePaneID: Int?, expectedPaneIDs: Set<Int>) -> Bool {
         guard isActive, !paneZoomSelectionWindows.contains(windowID),
               let tab = windowTabs[windowID], !tab.paneMove.isPending,
               let layout = appliedLayout(for: windowID),
@@ -1164,8 +1315,12 @@ final class TmuxController {
               paneViews[paneID]?.tmuxPaneBinding?.windowId == windowID,
               let pane = paneViews[sourcePaneID ?? paneID], pane.tmuxPaneBinding?.windowId == windowID,
               sourcePaneID == nil || tab.focusedTerminal === pane
-        else { return }
+        else { return false }
         paneZoomSelectionWindows.insert(windowID)
+        let focusRevision = (modelContainingTab(id: tab.id) ?? tabsModel).userPaneFocusRevision
+        // A local pane gives up the focus now, so that going back to it before
+        // the answer counts as a newer choice.
+        if tab.hasFocusedLocalPane { focusPane(pane, in: tab) }
         Task { @MainActor [weak self, weak tab, weak pane] in
             guard let self else { return }
             defer { self.paneZoomSelectionWindows.remove(windowID) }
@@ -1195,16 +1350,19 @@ final class TmuxController {
                 } else {
                     try await TmuxPaneZoomCommand.zoom(windowID: windowID, paneID: paneID, send: send)
                 }
+                // A pane chosen while this was on its way keeps the focus.
+                let model = self.modelContainingTab(id: tab.id) ?? self.tabsModel
                 guard self.isActive, self.windowTabs[windowID] === tab,
                       pane.tmuxPaneBinding?.windowId == windowID,
                       sourcePaneID == nil || tab.focusedTerminal === pane,
-                      (self.modelContainingTab(id: tab.id) ?? self.tabsModel).selectedTabID == tab.id
+                      model.selectedTabID == tab.id, model.userPaneFocusRevision == focusRevision
                 else { return }
                 self.focusPane(pane, in: tab)
             } catch {
                 TmuxDebugLogger.shared.event("LAYOUT", "pane selection failed: \(error)")
             }
         }
+        return true
     }
 
     /// Resolves against server topology; if the boundary vanished mid-gesture,
@@ -1766,6 +1924,7 @@ final class TmuxController {
     /// still hit the gate. ROOTSHELL-TMUX (id=tmux-focus-echo-gate)
     func requestLocalSelectPane(windowId: Int, paneId: Int) {
         let token = localFocusGate.noteSent(windowId: windowId, paneId: paneId)
+        unansweredPaneSelections[windowId] = paneId
         Task { @MainActor [weak self] in
             guard let self else { return }
             if !self.didEnd, !self.isDetaching, !self.ownerSurfaceFreed {
@@ -1779,7 +1938,16 @@ final class TmuxController {
                         UInt(data.count))
                 }
             }
-            _ = try? await self.sendCommandWithReply("select-pane -t %\(paneId)", timeout: .seconds(3))
+            var answered = true
+            do {
+                _ = try await self.sendCommandWithReply("select-pane -t %\(paneId)", timeout: .seconds(3))
+            } catch TmuxCommandError.serverError {
+            } catch {
+                answered = false
+            }
+            if answered, self.unansweredPaneSelections[windowId] == paneId {
+                self.unansweredPaneSelections[windowId] = nil
+            }
             self.raiseIfFloating(windowId: windowId, paneId: paneId)
             TmuxReconcileSerializer.shared.enqueue { [weak self] in
                 self?.localFocusGate.noteCompleted(token)
@@ -1855,7 +2023,7 @@ final class TmuxController {
         let prunedHidden = hiddenWindowIds.subtracting(windowIds)
         if !prunedHidden.isEmpty {
             hiddenWindowIds.subtract(prunedHidden)
-            if !windowIds.isEmpty && !didEnd && !isDetaching {
+            if !windowIds.isEmpty && !didEnd && !isDetaching && !hiddenWindowsUnconfirmed {
                 persistHiddenWindowsToServer()
                 saveHiddenMirror()
             }
@@ -1874,7 +2042,7 @@ final class TmuxController {
         TmuxDebugLogger.shared.event("PRUNE", "removedPanes=\(priorPaneCount - paneViews.count) removedWindows=\(priorWindowCount - windowTabs.count) windowsRemaining=\(windowTabs.count)")
         if hadWindows && windowTabs.isEmpty && !didEnd {
             didEnd = true
-            link.confirm()
+            link.end()
             releaseContentEventInterest()
             paneIdentityRefreshTask?.cancel()
             paneIdentityRefreshTask = nil
@@ -2502,9 +2670,10 @@ final class TmuxController {
         }
         TerminalWindowRegistry.refreshSelectionAfterMutation(in: hostId, allowFocus: true)
 
+        let client = adoptedClient
         Task { @MainActor [weak self] in
             guard let self else { return }
-            guard !self.didEnd, !self.isDetaching, !self.ownerSurfaceFreed,
+            guard !self.didEnd, !self.isDetaching, !self.ownerSurfaceFreed, self.adoptedClient == client,
                   self.ghosttyApp?.surfaceView(for: self.ownerSurface)?.uuid == self.ownerTerminalUUID else {
                 self.restorePendingWindowClose(windowId: windowId, request: request)
                 return
@@ -2806,12 +2975,14 @@ final class TmuxController {
     private func evaluateRecovery() {
         // ROOTSHELL-TMUX (id=tmux-gateway-surface-freed)
         guard !didEnd, !ownerSurfaceFreed else { stopRecoveryWatchdog(); return }
-        // Awaiting the force-exit teardown reconcile.
-        guard !recoveryGaveUp else { return }
 
         // Must run for all users, so it lives here rather than in the debug heartbeat.
+        // It also re-sends a dropped teardown, so it goes on after giving up.
         // ROOTSHELL-TMUX (id=tmux-flush-deferred-always-on)
         ghostty_surface_tmux_flush_deferred(ownerSurface)
+
+        // Awaiting the force-exit teardown reconcile.
+        guard !recoveryGaveUp else { return }
 
         var snap = ghostty_tmux_debug_snapshot_s()
         guard ghostty_surface_tmux_debug_snapshot(ownerSurface, &snap) else {
@@ -2844,13 +3015,14 @@ final class TmuxController {
         }
 
         // Backgrounded, the read thread is frozen and looks wedged but will thaw:
-        // reset counters and never escalate.
+        // reset counters and never escalate. Nor is there anyone to probe while
+        // the transport is down.
         // ROOTSHELL-TMUX (id=tmux-bg-escalation-guard, id=tmux-blackout-escalation)
-        if Ghostty.isTransportFrozenByBackground {
+        if Ghostty.isTransportFrozenByBackground || transportDown {
             if snap.command_in_flight == 1, snap.ms_since_last_block >= Self.recoveryStallMs {
                 TmuxDebugLogger.shared.event(
                     "RECOVER",
-                    "escalation suppressed (backgrounded) sinceBlockMs=\(snap.ms_since_last_block) "
+                    "escalation suppressed (\(transportDown ? "transport down" : "backgrounded")) sinceBlockMs=\(snap.ms_since_last_block) "
                     + "cmdKind=\(snap.in_flight_cmd_kind) rdSite=\(snap.read_thread_site) gw=\(uuidPrefix)")
             }
             recoveryBlackoutTicks = 0
@@ -2890,6 +3062,22 @@ final class TmuxController {
         if let grace = recoveryForegroundGraceUntil {
             guard Date() >= grace else { return }
             recoveryForegroundGraceUntil = nil
+        }
+
+        // Whatever reads the new connection, it is not tmux yet: write nothing,
+        // and if tmux never starts, end control mode on our side only.
+        if snap.viewer_state == Self.viewerAwaitsClient {
+            let hasOutput = (ownGatewayView()?.session as? CitadelSSHSession)?.hasReceivedOutput != false
+            if hasOutput, let grace = newClientGrace {
+                newClientGrace = nil
+                newClientDeadline = Date().addingTimeInterval(grace)
+            }
+            if let deadline = newClientDeadline, Date() >= deadline {
+                if !hasOutput, replaceableSession?.reconnect() == true { return }
+                TmuxDebugLogger.shared.event("RECOVER", "no tmux client on the new connection; ending gw=\(uuidPrefix)")
+                ghostty_surface_tmux_end_without_client(ownerSurface)
+            }
+            return
         }
 
         // Re-probe a resync with no block reply. tsshd's input discard after a
@@ -2995,7 +3183,10 @@ final class TmuxController {
                     + "(sinceBlockMs=\(snap.ms_since_last_block) sinceOutMs=\(snap.ms_since_last_output) "
                     + "sinceNotifMs=\(snap.ms_since_last_notification) rdSite=\(snap.read_thread_site) "
                     + "rdPane=\(snap.read_site_pane_id) rdEnterAgeMs=\(snap.ms_since_read_enter)); "
-                    + "force-exit gw=\(uuidPrefix)")
+                    + "giving up gw=\(uuidPrefix)")
+                recoveryBlackoutTicks = 0
+                // Keep the tabs if a new connection can bring tmux back.
+                if isActive, replaceableSession?.reconnect() == true { return }
                 forceExitControlMode()
                 return
             }
@@ -3064,16 +3255,21 @@ final class TmuxController {
         ResumeDebugLogger.shared.log(
             "[\(uuidPrefix)] tmux -CC output discard (lines=\(outputLines) bytes=\(outputBytes)) "
             + "→ active-first surface reset preferredWindow=\(preferredWindowId.map(String.init) ?? "server-active")")
-        // Panes inherit the gateway's suppression via parentUUID.
-        TerminalBellSuppressor.suppress(
-            ownerTerminalUUID, for: TerminalBellSuppressor.forcedRedraw)
-        // Pane views are reused, so agent monitors would read the recapture as new input.
-        TerminalBellSuppressor.suppressRebuild(ownerTerminalUUID)
+        muteRecapture()
         if let preferredWindowId, preferredWindowId >= 0 {
             ghostty_surface_tmux_reset_prioritized(ownerSurface, UInt(preferredWindowId))
         } else {
             ghostty_surface_tmux_reset(ownerSurface)
         }
+    }
+
+    /// A recapture of every pane is coming, which is not news to anyone.
+    private func muteRecapture() {
+        // Panes inherit the gateway's suppression via parentUUID.
+        TerminalBellSuppressor.suppress(
+            ownerTerminalUUID, for: TerminalBellSuppressor.forcedRedraw)
+        // Pane views are reused, so agent monitors would read the recapture as new input.
+        TerminalBellSuppressor.suppressRebuild(ownerTerminalUUID)
     }
 
     /// Emits a STATE line (Swift counters) and a ZIG line (core snapshot).

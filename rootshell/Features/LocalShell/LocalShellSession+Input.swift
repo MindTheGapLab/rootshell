@@ -238,13 +238,19 @@ extension LocalShellSession {
             return
         }
 
-        // Route ssh commands to SSH protocol
-        if lowerCommand.hasPrefix("ssh ") || lowerCommand == "ssh" {
+        let program = lowerCommand.prefix(while: { !$0.isWhitespace })
+        #if !CHINA_BUILD
+        if (program == "ssh" || program == "scp") && Self.commandContainsUnquotedShellOperator(trimmedCommand) {
+            executeInteractiveScript(trimmedCommand)
+            return
+        }
+        #endif
+        if program == "ssh" {
             handleSSHCommand(trimmedCommand)
             return
         }
 
-        if lowerCommand.hasPrefix("scp ") || lowerCommand == "scp" {
+        if program == "scp" {
             handleSCPCommand(trimmedCommand)
             return
         }
@@ -1130,7 +1136,7 @@ extension LocalShellSession {
 
     /// Detect POSIX command substitution (`$(...)`, backticks) or parameter
     /// expansion (`$VAR`, `${VAR}`, `$@`, `$?`, etc.) that ios_system won't
-    /// expand, or a `~name` bookmark tilde that native handlers can't resolve.
+    /// expand, or a tilde that the command's native handler can't resolve.
     /// Honours single-quote, double-quote, and backslash context so
     /// that `echo '$(date)'`, `echo '$VAR'`, and `echo \$VAR` are treated as
     /// literal.
@@ -1140,6 +1146,7 @@ extension LocalShellSession {
         // `sh -c … ~work` needs the expansion too: the plain sh route passes it literally.
         let nativeRouted = nativeRoutedCommandNames.contains(firstWord.lowercased())
             || firstWord == "sh" || firstWord == "bash"
+        let expandsHome = homeExpandedCommandNames.contains(firstWord.lowercased())
         var i = 0
         var inSingleQuote = false
         var inDoubleQuote = false
@@ -1166,14 +1173,16 @@ extension LocalShellSession {
             }
             if c == "`" { return true }
             // ~name (a bookmark): ios_system expands it itself, but native
-            // handlers resolve ~ through Foundation, and ios_system splits
-            // ~"My Folder" at the space. Only those two need the interpreter;
-            // bare ~ and ~/ work everywhere.
-            if c == "~", !inDoubleQuote, i + 1 < scalars.count,
-               !"/ \t;|&)<>".unicodeScalars.contains(scalars[i + 1]),
-               i == 0 || scalars[i - 1] == " " || scalars[i - 1] == "\t",
-               nativeRouted || scalars[i + 1] == "\"" || scalars[i + 1] == "'" {
-                return true
+            // handlers don't, and ios_system splits ~"My Folder" at the space.
+            // Bare ~ and ~/ only matter to the native commands that take local
+            // paths; ssh must pass them to the server.
+            if c == "~", !inDoubleQuote,
+               i == 0 || scalars[i - 1] == " " || scalars[i - 1] == "\t" {
+                let next = i + 1 < scalars.count ? scalars[i + 1] : " "
+                let isHome = "/ \t;|&)<>".unicodeScalars.contains(next)
+                if isHome ? expandsHome : (nativeRouted || next == "\"" || next == "'") {
+                    return true
+                }
             }
             if c == "$", i + 1 < scalars.count {
                 let next = scalars[i + 1]
@@ -1233,7 +1242,7 @@ extension LocalShellSession {
             return
         }
 
-        let interpreter = makeRoutingExpansionInterpreter()
+        let interpreter = makeTerminalInterpreter(environment: sharedShellEnvironment)
 
         // Publish the throwaway interpreter so Ctrl-C and prompt suppression
         // see it while expansion is running. Swift's unstructured `Task { @MainActor }`
@@ -1346,6 +1355,23 @@ extension LocalShellSession {
             return
         }
 
+        // Preserve shell-expanded arguments verbatim, including mixed quotes.
+        if ["ssh", "scp"].contains(commandName.lowercased()) {
+            Task { @MainActor [weak self] in
+                await publishedThrowaway.value
+                guard let self, self.isRunning else { return }
+                self.activeShellInterpreter = nil
+                self.sessionMode = .localShell
+                self.scriptCancellationToken.reset()
+                if commandName.lowercased() == "ssh" {
+                    self.handleSSHCommand(SSHCommandParser.parse(argv: argv))
+                } else {
+                    self.handleSCPCommand(SCPCommandParser.parse(argv: argv))
+                }
+            }
+            return
+        }
+
         // git needs argv-based dispatch end-to-end: the top-level git router
         // uses naive space splitting in `gitCommandNeedsInterception` and
         // `prepareGitForIOSSystem`, which mis-tokenises rebuilt strings that
@@ -1357,7 +1383,7 @@ extension LocalShellSession {
             return
         }
 
-        // Rebuild a command string the native tokenisers (SSHCommandParser,
+        // Rebuild a command string the native tokenisers (MoshCommandParser,
         // PingCommandParser, etc.) will round-trip. They understand naive
         // whole-token `'...'` and `"..."` quoting but NOT POSIX `'\''` escapes
         // or backslash escapes, so we can't use `shellEscape` here.
@@ -1469,7 +1495,7 @@ extension LocalShellSession {
     /// Rebuild an expanded argv into a command string the native-handler
     /// tokenisers can re-tokenise. The session's native parsers fall into two
     /// dialects:
-    ///   - Naive (SSHCommandParser, PingCommandParser, …): whole-token quote
+    ///   - Naive (MoshCommandParser, PingCommandParser, …): whole-token quote
     ///     pairs, no escape sequences anywhere.
     ///   - Escaping (GitCommandParser, CrocCommandParser): `\` is an escape
     ///     *outside* single quotes, including inside `"..."`.
@@ -1536,6 +1562,9 @@ extension LocalShellSession {
         "croc",
         "rex"
     ]).union(vpnCommandNames)
+
+    /// Native commands that take local paths and leave `~` to the shell.
+    nonisolated static let homeExpandedCommandNames: Set<String> = ["scp", "croc", "imgcat", "git"]
 
     /// China builds exclude the vpn command source file.
     #if CHINA_BUILD
@@ -1687,42 +1716,6 @@ extension LocalShellSession {
             "(", ")", "$", "`", "!", "{", "}", "*", "?", "[", "]", "#", "~"
         ]
         return !s.contains(where: { specials.contains($0) })
-    }
-
-    /// Build a throwaway `ShellInterpreter` wired to this session's shared
-    /// environment and external/capture backends, used only for pre-routing
-    /// expansion of simple commands.
-    nonisolated func makeRoutingExpansionInterpreter() -> ShellInterpreter {
-        let routingLFNormalizer = LFNormalizer()
-        return ShellInterpreter(
-            environment: sharedShellEnvironment,
-            cancellationToken: scriptCancellationToken,
-            executeExternal: { [weak self] command -> Int32 in
-                guard let self else { return 127 }
-                return self.runScriptExternalCommand(command)
-            },
-            captureExternal: { [weak self] command, sink in
-                self?.captureCommandOutput(command, outputSink: sink) ?? 127
-            },
-            streamExternal: { [weak self] command, inputProvider, readerClosed, outputSink -> Int32 in
-                guard let self else { return 127 }
-                return self.streamExternalCommand(command, inputProvider: inputProvider, stdoutReaderClosed: readerClosed, outputSink: outputSink)
-            },
-            stdoutIsTerminal: true,
-            canStreamExternalCommand: { [weak self] command -> Bool in
-                guard let self else { return false }
-                return self.canStreamExternalPipelineCommand(command)
-            },
-            backgroundStreamExternal: makeBackgroundStreamExternal(),
-            writeOutput: { [weak self] data in
-                guard let self else { return }
-                self.outputBatcher.enqueue(routingLFNormalizer.normalize(data))
-            },
-            readLine: { [weak self] prompt, silent -> String? in
-                guard let self else { return nil }
-                return self.blockingReadFromTerminal(prompt: prompt, silent: silent)
-            }
-        )
     }
 
     /// Never hand partially tokenized script arguments to the launcher.
