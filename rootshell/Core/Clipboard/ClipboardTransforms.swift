@@ -319,7 +319,7 @@ nonisolated enum ClipboardTransformCatalog {
             id: "shell.escape",
             name: String(localized: "Shell Escape", comment: "Clipboard transform"),
             category: .shell, icon: "terminal"
-        ) { text, _ in Ghostty.Shell.escape(text) },
+        ) { text, _ in try Ghostty.Shell.escape(text) },
         ClipboardTransform(
             id: "shell.stripAnsi",
             name: String(localized: "Strip ANSI Codes", comment: "Clipboard transform"),
@@ -444,7 +444,7 @@ nonisolated enum ClipboardTransformCatalog {
 
     private static func jsonObject(_ text: String) throws -> Any {
         guard let data = text.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else {
+              let object = try? JSONSerialization.boundedObject(with: data, options: [.fragmentsAllowed]) else {
             throw ClipboardTransformError.invalidInput(String(localized: "Not valid JSON", comment: "Clipboard transform error"))
         }
         return object
@@ -475,7 +475,7 @@ nonisolated enum ClipboardTransformCatalog {
                     String(localized: "JWT \(segment) is not valid Base64URL", comment: "Clipboard transform error")
                 )
             }
-            guard let object = try? JSONSerialization.jsonObject(with: data) else {
+            guard let object = try? JSONSerialization.boundedObject(with: data) else {
                 throw ClipboardTransformError.invalidInput(
                     String(localized: "JWT \(segment) is not valid JSON", comment: "Clipboard transform error")
                 )

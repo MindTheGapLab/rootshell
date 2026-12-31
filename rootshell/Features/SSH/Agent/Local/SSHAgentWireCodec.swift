@@ -33,6 +33,20 @@ nonisolated enum SSHAgentWireCodec {
         case unknown(UInt8, Data)
     }
 
+    /// Whether we can honor every constraint. As in OpenSSH, a repeated lifetime or confirm
+    /// is refused too, since only one of them would apply.
+    static func canEnforce(_ constraints: [Constraint]) -> Bool {
+        var lifetimes = 0, confirms = 0
+        for constraint in constraints {
+            switch constraint {
+            case .lifetime: lifetimes += 1
+            case .confirm: confirms += 1
+            case .extensionConstraint, .unknown: return false
+            }
+        }
+        return lifetimes <= 1 && confirms <= 1
+    }
+
     struct AddedIdentity: Sendable, Equatable {
         enum KeyMaterial: Sendable, Equatable {
             case ed25519(publicKey: Data, seed: Data)
@@ -54,6 +68,8 @@ nonisolated enum SSHAgentWireCodec {
         case listIdentities
         case sign(keyBlob: Data, data: Data, flags: UInt32)
         case sessionBind(hostKeyBlob: Data, sessionID: Data, signature: Data, isForwarding: Bool)
+        /// A session-bind we couldn't read. It still counts as a failed bind.
+        case invalidSessionBind
         case addIdentity(AddedIdentity, constraints: [Constraint])
         case removeIdentity(keyBlob: Data)
         case removeAll
@@ -72,6 +88,58 @@ nonisolated enum SSHAgentWireCodec {
             return identitiesAnswer([])
         default:
             return failureFrame
+        }
+    }
+
+    /// The session, and for hostbound requests the host, that a userauth signature is for.
+    struct UserauthRequest: Sendable, Equatable {
+        var sessionID: Data
+        var hostKeyBlob: Data?
+    }
+
+    /// Reads the data a client signs for publickey authentication (RFC 4252 section 7, or
+    /// OpenSSH's hostbound variant). Nil for anything else, such as an SSHSIG or a request
+    /// that names another key than the one signing it.
+    static func parseUserauthRequest(_ data: Data, signingKeyBlob: Data) -> UserauthRequest? {
+        var reader = SSHAgentReader(Data(data))
+        guard let sessionID = reader.readStringData(), !sessionID.isEmpty,
+              reader.readUInt8() == 50, // SSH_MSG_USERAUTH_REQUEST
+              reader.readStringData() != nil, // user
+              reader.readString() == "ssh-connection",
+              let method = reader.readString(),
+              reader.readUInt8() == 1, // has signature
+              let algorithm = reader.readString(),
+              reader.readStringData() == signingKeyBlob,
+              signatureAlgorithm(algorithm, fitsKeyBlob: signingKeyBlob) else {
+            return nil
+        }
+        var hostKeyBlob: Data?
+        switch method {
+        case "publickey":
+            break
+        case "publickey-hostbound-v00@openssh.com":
+            guard let blob = reader.readStringData() else { return nil }
+            hostKeyBlob = blob
+        default:
+            return nil
+        }
+        guard reader.isAtEnd else { return nil }
+        return UserauthRequest(sessionID: sessionID, hostKeyBlob: hostKeyBlob)
+    }
+
+    /// Signature algorithms are named after the key type, except for RSA with SHA-2 and WebAuthn.
+    private static func signatureAlgorithm(_ algorithm: String, fitsKeyBlob keyBlob: Data) -> Bool {
+        var reader = SSHAgentReader(Data(keyBlob))
+        guard let keyType = reader.readString() else { return false }
+        switch keyType {
+        case "ssh-rsa":
+            return [keyType, "rsa-sha2-256", "rsa-sha2-512"].contains(algorithm)
+        case "ssh-rsa-cert-v01@openssh.com":
+            return [keyType, "rsa-sha2-256-cert-v01@openssh.com", "rsa-sha2-512-cert-v01@openssh.com"].contains(algorithm)
+        case "sk-ecdsa-sha2-nistp256@openssh.com":
+            return [keyType, "webauthn-sk-ecdsa-sha2-nistp256@openssh.com"].contains(algorithm)
+        default:
+            return algorithm == keyType
         }
     }
 
@@ -98,20 +166,20 @@ nonisolated enum SSHAgentWireCodec {
         case MessageType.extensionRequest.rawValue:
             guard let name = reader.readString() else { return .unsupported(type) }
             // PROTOCOL.agent: string hostkey, string session id, string signature, bool is_forwarding.
-            if name == "session-bind@openssh.com",
-               let hostKeyBlob = reader.readStringData(),
-               let sessionID = reader.readStringData(),
-               sessionID.count <= maxSessionIDLength,
-               let signature = reader.readStringData(),
-               let forwardingByte = reader.readUInt8() {
-                return .sessionBind(
-                    hostKeyBlob: hostKeyBlob,
-                    sessionID: sessionID,
-                    signature: signature,
-                    isForwarding: forwardingByte != 0
-                )
+            guard name == "session-bind@openssh.com" else { return .unsupported(type) }
+            guard let hostKeyBlob = reader.readStringData(),
+                  let sessionID = reader.readStringData(),
+                  sessionID.count <= maxSessionIDLength,
+                  let signature = reader.readStringData(),
+                  let forwardingByte = reader.readUInt8() else {
+                return .invalidSessionBind
             }
-            return .unsupported(type)
+            return .sessionBind(
+                hostKeyBlob: hostKeyBlob,
+                sessionID: sessionID,
+                signature: signature,
+                isForwarding: forwardingByte != 0
+            )
         case MessageType.addIdentity.rawValue, MessageType.addIdentityConstrained.rawValue:
             guard let identity = parseAddedIdentity(reader: &reader) else {
                 return .unsupported(type)
@@ -354,19 +422,23 @@ nonisolated enum SSHAgentWireCodec {
         return (significant - 1) * 8 + (8 - bytes[index].leadingZeroBitCount)
     }
 
+    /// A constraint that can't be read becomes `.unknown`, so the key is refused rather than
+    /// added without it.
     private static func parseConstraints(reader: inout SSHAgentReader) -> [Constraint] {
         var constraints: [Constraint] = []
         while !reader.isAtEnd {
             guard let type = reader.readUInt8() else { break }
             switch type {
             case 1:
-                if let seconds = reader.readUInt32() { constraints.append(.lifetime(seconds)) }
+                guard let seconds = reader.readUInt32() else { return constraints + [.unknown(type, Data())] }
+                constraints.append(.lifetime(seconds))
             case 2:
                 constraints.append(.confirm)
             case 255:
-                if let name = reader.readString(), let data = reader.readStringData() {
-                    constraints.append(.extensionConstraint(name, data))
+                guard let name = reader.readString(), let data = reader.readStringData() else {
+                    return constraints + [.unknown(type, Data())]
                 }
+                constraints.append(.extensionConstraint(name, data))
             default:
                 let remaining = reader.readRemaining()
                 constraints.append(.unknown(type, remaining))

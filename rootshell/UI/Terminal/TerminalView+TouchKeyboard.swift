@@ -25,6 +25,8 @@ extension Ghostty.TerminalView: TerminalTouchKeyboardHost {
 
     var touchKeyboardHeldModifiers: KeyModifiers { keyboardAccessoryController?.glassBarHeldModifiers ?? [] }
 
+    func touchKeyboardConsumeHeldModifiers() { keyboardAccessoryController?.consumeGlassBarModifiers() }
+
     /// Force ASCII Keyboard asks Apple's keyboard for ASCII; this one answers with a Latin layout.
     var touchKeyboardTakesLatinOnly: Bool { SettingsStore.shared.value(Settings.Keyboard.forceASCIIKeyboard) }
 
@@ -53,8 +55,13 @@ extension Ghostty.TerminalView: TerminalTouchKeyboardHost {
     func touchKeyboardSend(_ key: String, modifiers: KeyModifiers, shifted: Character?) {
         guard touchKeyboardCanSend else { return }
         let held = touchKeyboardHeldModifiers
-        let modifiers = modifiers.union(held)
         defer { if !held.isEmpty { keyboardAccessoryController?.consumeGlassBarModifiers() } }
+        touchKeyboardSendExactly(key, modifiers: modifiers.union(held), shifted: shifted)
+    }
+
+    func touchKeyboardSendExactly(_ key: String, modifiers: KeyModifiers, shifted: Character?) {
+        guard touchKeyboardCanSend else { return }
+        KeyMacroRunner.shared.cancel(on: self)
         // Special keys bypass insertText, but still interrupt consecutive spaces.
         resetDoubleSpaceTracking()
         // A shortcut wins before the named keys below reach the encoder.
@@ -105,6 +112,20 @@ extension Ghostty.TerminalView: TerminalTouchKeyboardHost {
     func touchKeyboardAccept(_ text: String, context: TerminalTouchKeyboardModel.SuggestionContext) {
         guard touchKeyboardCanSend, touchKeyboardSuggestionContext == context else { return }
         _ = applyWritingAssistanceReplacement(context.range, text: text + " ", generation: context.generation)
+    }
+
+    func touchKeyboardAbbreviation(among abbreviations: Set<String>) -> TerminalTouchKeyboardModel.SuggestionContext? {
+        guard keyboardAccessoryController?.usesTouchKeyboard == true,
+              refreshWritingAssistanceTraits(), activeKeyboardModifiers.isEmpty,
+              let word = KeyMacro.abbreviation(endingIn: correctionContext.document, among: abbreviations) else { return nil }
+        return TerminalTouchKeyboardModel.SuggestionContext(
+            document: correctionContext.document, abbreviation: word, eligibleCount: correctionContext.eligibleUTF16Count,
+            generation: correctionContext.generation, documentGeneration: correctionContext.documentGeneration)
+    }
+
+    func touchKeyboardErase(_ context: TerminalTouchKeyboardModel.SuggestionContext) -> Bool {
+        guard touchKeyboardCanSend, touchKeyboardAbbreviation(among: [context.word]) == context else { return false }
+        return applyWritingAssistanceReplacement(context.range, text: "", generation: context.generation)
     }
 
     func touchKeyboardInvalidateSuggestions() { invalidateWritingAssistance() }

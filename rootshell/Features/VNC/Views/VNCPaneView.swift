@@ -136,6 +136,27 @@ final class VNCPaneView: SplitPaneView, ObservableObject {
     let keyboardCapture: VNCKeyboardCapture
     /// The last screen seen, shown until the session draws its own.
     let snapshots: RemoteScreenSnapshotRecorder
+    /// The session refuses a pause while something else needs the stream, such
+    /// as the Mac's sound.
+    private lazy var hiddenPicturePause = VNCHiddenPicturePause(
+        canPause: { [session] in
+            session.connectionState.isConnected && session.isPresentingPicture
+                && !session.isPictureInPictureActive
+        },
+        pause: { [session, snapshots] in
+            guard await session.setPictureUpdatesPaused(true) else { return false }
+            // The picture only gets older from here.
+            snapshots.captureClosingFrame()
+            return true
+        },
+        resume: { [weak self, session] in
+            let isResumed = await session.setPictureUpdatesPaused(false)
+            // A pre-disconnect action holds the closing frame for itself.
+            if let self, self.preDisconnectPhase == nil { self.snapshots.resumeCaptures() }
+            // In Standard mode the Mac does not send again what changed during
+            // the pause. High Performance starts with a whole picture.
+            if isResumed { _ = await session.refreshedImage(timeout: .seconds(10)) }
+        })
     /// Last seen in this pane only, keyed by the Mac's display ID.
     @Published var displayThumbnails: [UInt32: CGImage] = [:]
     @Published var hudSlot: VNCHUDSlot?
@@ -601,11 +622,7 @@ final class VNCPaneView: SplitPaneView, ObservableObject {
     /// the input responder need a valid VC chain. The view stays parented to
     /// the pane.
     func rehostHostingController(under parent: UIViewController) {
-        guard let controller = hostingController, controller.parent !== parent else { return }
-        controller.willMove(toParent: nil)
-        controller.removeFromParent()
-        parent.addChild(controller)
-        controller.didMove(toParent: parent)
+        hostingController?.rehome(under: parent)
     }
 
     /// Restore VC parentage to the pane's current ancestor after the
@@ -1002,6 +1019,7 @@ final class VNCPaneView: SplitPaneView, ObservableObject {
         }
         logConnectionStateChangeIfNeeded(state)
         snapshots.sessionConnectionChanged(isConnected: state.isConnected)
+        if !state.isConnected { hiddenPicturePause.connectionLost() }
         #if os(iOS) && !targetEnvironment(macCatalyst)
         if !state.isConnected { VNCPictureInPicture.shared.invalidate(self) }
         #endif
@@ -1325,12 +1343,13 @@ final class VNCPaneView: SplitPaneView, ObservableObject {
         // updates while occluded; one reconciling update fires on return.
         session.suspendsRemoteDisplaySizeUpdates = !visible
         // Clear-only: presentation suspend is set by the pause sweeps, not by
-        // occlusion. Hidden tabs must keep composing frames in the foreground
-        // (the Apple-login Vision pipeline consumes them), so occlusion(false)
-        // never suspends here.
+        // occlusion. Hidden tabs must keep composing the frames they get in
+        // the foreground (the Apple-login Vision pipeline consumes them), so
+        // occlusion(false) never suspends here.
         if visible {
             session.suspendsDisplayPresentation = false
         }
+        hiddenPicturePause.setHidden(!visible)
     }
 
     @discardableResult
@@ -1416,6 +1435,7 @@ final class VNCPaneView: SplitPaneView, ObservableObject {
         #endif
         connectionTask?.cancel()
         connectionTask = nil
+        hiddenPicturePause.stop()
         debugHeartbeatTask?.cancel()
         debugHeartbeatTask = nil
         preDisconnectTask?.cancel()
@@ -2144,7 +2164,7 @@ struct VNCOverlayCard<Icon: View, Content: View>: View {
                 #endif
             }
         }
-        .tint(paneTheme?.accent ?? .accentColor)
+        .themeTint(paneTheme?.accent ?? .accentColor)
         .transition(.opacity.combined(with: .scale(scale: 0.97)))
     }
 
@@ -2233,7 +2253,7 @@ private struct VNCPasswordPromptCard: View {
                             .fontWeight(.semibold)
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.readableProminent)
                     .controlSize(.large)
                     .disabled(password.isEmpty)
 
@@ -2461,7 +2481,7 @@ struct VNCConnectionFailureCard: View {
                 Label("Try Again", systemImage: "arrow.clockwise")
                     .frame(minWidth: 140)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.readableProminent)
             .controlSize(.large)
         }
     }

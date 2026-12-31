@@ -161,7 +161,7 @@ extension Ghostty.TerminalView {
     // Register key commands for dynamic keybindings
     // Uses cached array to avoid 26+ allocations per keystroke
     override var keyCommands: [UIKeyCommand]? {
-        guard !shouldYieldHardwareInputToEmojiUI, !rexGatewayDialogOwnsKeyboard else { return nil }
+        guard !shouldYieldHardwareInputToEmojiUI, !gatewayDialogOwnsKeyboard else { return nil }
         #if targetEnvironment(macCatalyst)
         let shouldSuppressControlShortcuts = false
         #else
@@ -211,13 +211,14 @@ extension Ghostty.TerminalView {
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         lastHardwareTextInputTime = ProcessInfo.processInfo.systemUptime
+        KeyMacroRunner.shared.cancel(on: self)
         endDictationSession()
         invalidateWritingAssistance()
         // Hardware keys reach the responder chain, not the window-level touch
         // observer, so typing has to restart the always-on-display window here.
         noteAlwaysOnDisplayInteraction()
 
-        if shouldYieldHardwareInputToEmojiUI || rexGatewayDialogOwnsKeyboard {
+        if shouldYieldHardwareInputToEmojiUI || gatewayDialogOwnsKeyboard {
             resetKeyboardInteractionState(sendSyntheticKeyReleases: true)
             super.pressesBegan(presses, with: event)
             return
@@ -285,7 +286,7 @@ extension Ghostty.TerminalView {
     /// Returns whether the press was handled and whether super should be skipped.
     @discardableResult
     func processKeyPress(_ press: UIPress, virtualModifier: ModTapModifier?) -> (handled: Bool, skipSuper: Bool) {
-        guard !shouldYieldHardwareInputToEmojiUI, !rexGatewayDialogOwnsKeyboard else { return (false, false) }
+        guard !shouldYieldHardwareInputToEmojiUI, !gatewayDialogOwnsKeyboard else { return (false, false) }
         lastHardwareTextInputTime = ProcessInfo.processInfo.systemUptime
         endDictationSession()
         invalidateWritingAssistance()
@@ -489,8 +490,8 @@ extension Ghostty.TerminalView {
             return (true, true)
         }
 
-        if rexGatewayHost != nil, presentedOverlayKeyHandler == nil,
-           RexController.controller(forGateway: uuid)?.handleGatewayKey(
+        if presentedOverlayKeyHandler == nil,
+           gatewayKeyboardController?.handleGatewayKey(
                OverlayKeyEvent(keyCode: key.keyCode, modifiers: effectiveModifiers, characters: effectiveCharacters)
            ) == true {
             return (true, true)
@@ -1888,13 +1889,13 @@ extension Ghostty.TerminalView {
     /// Return/Escape repeats are swallowed until release so a held key can't
     /// leak into the session the overlay just revealed.
     private func overlayConsumedKeyCommand(_ command: UIKeyCommand) -> Bool {
-        guard presentedOverlayKeyHandler != nil || rexGatewayHost != nil,
+        guard presentedOverlayKeyHandler != nil || gatewayKeyboardController != nil,
               let event = OverlayKeyEvent(keyCommand: command) else { return false }
         if keysConsumedByOverlayAction.contains(event.keyCode) { return true }
         if let handler = presentedOverlayKeyHandler {
             guard handler(event) else { return false }
         } else {
-            guard RexController.controller(forGateway: uuid)?.handleGatewayKey(event) == true else { return false }
+            guard gatewayKeyboardController?.handleGatewayKey(event) == true else { return false }
         }
         if event.keyCode == .keyboardReturnOrEnter || event.keyCode == .keyboardEscape {
             keysConsumedByOverlayAction.insert(event.keyCode)
@@ -2748,6 +2749,11 @@ extension Ghostty.TerminalView {
         NotificationCenter.default.post(name: .toggleGitDiff, object: self)
     }
 
+    @objc func menuToggleImageGallery(_ sender: Any?) {
+        noteModTapCommand(sender as? UIKeyCommand)
+        toggleImageGallery()
+    }
+
     @objc func menuToggleThemePicker(_ sender: Any?) {
         noteModTapCommand(sender as? UIKeyCommand)
         NotificationCenter.default.post(name: .toggleThemePicker, object: self)
@@ -3137,6 +3143,11 @@ extension Ghostty.TerminalView {
         }
     }
 
+    /// A shortcut run as a step of a custom sequence keeps the sequence's order.
+    private func sendKeybindData(_ data: Data) {
+        if isSendingKeyCombo { sendSequenceData(data) } else { sendUserInput(data) }
+    }
+
     /// Execute a keybind action with optional parameter
     func executeKeybindAction(_ action: KeybindAction, parameter: String? = nil) {
         // Handle terminal actions (sent to libghostty)
@@ -3145,21 +3156,21 @@ extension Ghostty.TerminalView {
             if action == .send_text, let param = parameter {
                 let decoded = Keybind.decodeEscapeSequence(param)
                 NotificationCenter.default.post(name: .ghosttyDidReceiveInput, object: self)
-                sendUserInput(decoded)
+                sendKeybindData(decoded)
                 return
             }
             if action == .send_esc, let param = parameter {
                 var data = Data([0x1B])
                 data.append(Data(param.utf8))
                 NotificationCenter.default.post(name: .ghosttyDidReceiveInput, object: self)
-                sendUserInput(data)
+                sendKeybindData(data)
                 return
             }
             if action == .send_csi, let param = parameter {
                 var data = Data([0x1B, 0x5B])
                 data.append(Data(param.utf8))
                 NotificationCenter.default.post(name: .ghosttyDidReceiveInput, object: self)
-                sendUserInput(data)
+                sendKeybindData(data)
                 return
             }
 
@@ -3178,7 +3189,7 @@ extension Ghostty.TerminalView {
                 #endif
 
                 if let data = controlString.data(using: .utf8) {
-                    sendUserInput(data)
+                    sendKeybindData(data)
                 }
                 return
             }

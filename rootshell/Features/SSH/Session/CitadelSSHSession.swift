@@ -315,8 +315,9 @@ final class CitadelSSHSession: SSHTerminalSession, MainChannelReplacing {
     private func wireEscapeFilter() {
         let sink = outputSink
         directInput.configureHandlers(
+            // As text: the data callback means bytes from the host.
             onEcho: { text in
-                sink.emit(Data(text.utf8))
+                sink.emitString(text)
             },
             onDisconnect: { [weak self] in
                 Task { @MainActor [weak self] in
@@ -1687,8 +1688,7 @@ final class CitadelSSHSession: SSHTerminalSession, MainChannelReplacing {
     private func startAskpassForwarding(client: SSHClient) {
         stopAskpassForwarding()
         let server = RemoteAskpassServer(
-            remoteHost: config.host,
-            remoteUser: config.username,
+            config: config,
             sessionName: config.displayName,
             onRequest: { [weak self] request in
                 guard let handler = self?.onAskpassRequest else { return request.completion(nil) }
@@ -3144,8 +3144,11 @@ final class CitadelHostKeyValidatorDelegate: NIOSSHClientServerAuthenticationDel
             if fingerprintsMatch || publicKeyDataMatches {
                 // Key matches - update last seen and accept
                 logger.info("[\(labelTag)] Host key matches known host, accepting")
-                if case .mismatch = dnsVerdict {
-                    logger.warning("[\(labelTag)] Known host key for \(hostname):\(port) does not match its SSHFP record")
+                switch dnsVerdict {
+                case .mismatch, .noUsableRecord:
+                    logger.warning("[\(labelTag)] Known host key for \(hostname):\(port) does not match its SSHFP records")
+                default:
+                    break
                 }
 
                 if fingerprintsMatch && !publicKeyDataMatches {

@@ -96,6 +96,7 @@ final class TrackpadCursorController: NSObject {
         twoFingerTap.allowedTouchTypes = finger
         twoFingerTap.isEnabled = false
         terminal.addGestureRecognizer(twoFingerTap)
+        twoFingerTap.require(toFail: terminal.navigationGestures.pinch)
 
         // One-finger swipes would fight pointer flicks, so the bindings move to two fingers.
         for (swipe, direction) in [(twoFingerSwipeLeft, UISwipeGestureRecognizer.Direction.left),
@@ -114,10 +115,20 @@ final class TrackpadCursorController: NSObject {
         recognizer === twoFingerTap || recognizer === twoFingerSwipeLeft || recognizer === twoFingerSwipeRight
     }
 
+    /// Whether a gesture is over this pane. The keyboard shield also spans its neighbors.
+    /// A swipe's `location(in:)` is where it began, so one crossing the divider stays with its first pane.
+    func covers(_ recognizer: UIGestureRecognizer) -> Bool {
+        guard let terminal else { return false }
+        return terminal.bounds.contains(recognizer.location(in: terminal))
+    }
+
     /// Recognizers this mode keeps; the terminal refuses the rest while it shows.
     func allows(_ recognizer: UIGestureRecognizer) -> Bool {
         if owns(recognizer) { return true }
         if recognizer is UIHoverGestureRecognizer || recognizer is UIPinchGestureRecognizer { return true }
+        #if os(iOS)
+        if recognizer is KeyboardBoundaryGesture { return true }
+        #endif
         if let pan = recognizer as? UIPanGestureRecognizer {
             // Scroll-wheel-only pans.
             if pan.maximumNumberOfTouches == 0 { return true }
@@ -157,6 +168,13 @@ final class TrackpadCursorController: NSObject {
             pointerView.isHidden = true
         }
         layoutScrollStrip()
+        updateKeyboardGestures()
+    }
+
+    /// The shields over a swiped-away keyboard follow the cursor's finger counts.
+    private func updateKeyboardGestures() {
+        guard let terminal else { return }
+        terminal.enclosingTerminalScrollView?.updateKeyboardGestures(scrollMode: terminal.isTouchScrollMode)
     }
 
     /// Where a one-finger stroke scrolls instead of moving the pointer; nil when off.
@@ -180,10 +198,10 @@ final class TrackpadCursorController: NSObject {
         scrollStripView.isHidden = false
     }
 
-    /// The pane minus the band drawn under the toolbar and keyboard.
+    /// The pane minus the band the toolbar and keyboard cover right now (#911).
     private func visibleBounds(of terminal: Ghostty.TerminalView) -> CGRect {
         var bounds = terminal.bounds
-        bounds.size.height = max(bounds.height - terminal.bottomUnderlap, 0)
+        bounds.size.height = max(bounds.height - (terminal.enclosingTerminalScrollView?.coveredUnderlap ?? 0), 0)
         return bounds
     }
 
@@ -203,6 +221,7 @@ final class TrackpadCursorController: NSObject {
         pointerView.removeFromSuperview()
         scrollStripView.removeFromSuperview()
         isShowing = false
+        updateKeyboardGestures()
     }
 
     // MARK: - Touches
@@ -216,8 +235,10 @@ final class TrackpadCursorController: NSObject {
         }
         guard stroke == nil, let terminal,
               let touch = touches.first(where: { $0.type == .direct }) else { return }
-        _ = terminal.cancelMomentumScrolling()
         let point = touch.location(in: terminal)
+        // The keyboard shield also spans neighboring panes.
+        guard terminal.bounds.contains(point) else { return }
+        _ = terminal.cancelMomentumScrolling()
         let inScrollStrip = scrollStripRect(in: terminal)?.contains(point) == true
         var followUp = false
         // The strip takes taps as clicks, but a slide there scrolls: no selection, no hold-drag.
@@ -279,9 +300,17 @@ final class TrackpadCursorController: NSObject {
         let point = motion.position
         switch current.phase {
         case .pending, .followUp:
+            // The click can move focus here. That tap leaves a hidden keyboard hidden.
+            let wasFocused = terminal.isFirstResponder
             terminal.handleMouseDown(at: point)
             terminal.handleMouseUp(at: point)
             lastTap = (touch.timestamp, touch.location(in: terminal))
+            // With the toolbar gone too, a tap down there is the way back to the keyboard.
+            if touch.view is KeyboardScrollProxy {
+                _ = terminal.enclosingTerminalScrollView?.returnIfKeyboardDisplaced(at: point)
+            } else if wasFocused, terminal.keyboardAccessoryController?.toolbarOnlyHidesToolbar == true {
+                terminal.restoreKeyboardFromTap()
+            }
         case .moving:
             break
         case .dragging:
@@ -379,7 +408,12 @@ final class TrackpadCursorController: NSObject {
     // MARK: - Two-Finger Gestures
 
     @objc private func handleTwoFingerTap(_ gesture: UITapGestureRecognizer) {
-        guard gesture.state == .ended, isShowing, let terminal else { return }
+        guard gesture.state == .ended else { return }
+        rightClick()
+    }
+
+    func rightClick() {
+        guard isShowing, let terminal else { return }
         endStroke()
         let point = motion.position
         terminal.handleMouseDown(at: point, isRightClick: true)

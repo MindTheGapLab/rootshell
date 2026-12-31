@@ -18,6 +18,21 @@ protocol KeyboardButtonDelegate: AnyObject {
     /// Encode a modified combo like the hardware key, honoring the terminal's
     /// keyboard protocol. False means the caller sends `terminalData()` instead.
     func sendKeyCombo(_ combo: SequenceStep.KeyCombo) -> Bool
+    /// The last combo's paste is pending or was rejected. Later steps such
+    /// as Return must not run without the intended text.
+    var pasteIsLate: Bool { get }
+    /// Sends text as one paste. False when it could not go out, which ends the sequence.
+    func sendPaste(_ text: String) -> Bool
+    /// Where a macro's steps go for as long as it runs, whatever has focus by then.
+    var macroTarget: KeyboardButtonDelegate? { get }
+    /// The view whose window shows a macro's questions.
+    var macroView: UIView? { get }
+    /// Whether a macro can still send its next step here.
+    var canReceiveMacro: Bool { get }
+    /// Takes the keyboard back after a macro's questions, if it is here now.
+    func macroKeyboardRestorer() -> () -> Void
+    /// Does what a terminal swipe set to `preset` does.
+    func performSwipePreset(_ preset: SwipeGesturePreset)
 }
 
 extension KeyboardButtonDelegate {
@@ -26,40 +41,30 @@ extension KeyboardButtonDelegate {
     func sendRawData(_ data: Data) {}
     func sendSequenceData(_ data: Data) { sendRawData(data) }
     func sendKeyCombo(_ combo: SequenceStep.KeyCombo) -> Bool { false }
+    var pasteIsLate: Bool { false }
 
-    /// Send a [SequenceStep] sequence to the terminal one step at a time, inserting
-    /// a 50ms delay after any step whose data ends with ESC (0x1B). Prevents the
-    /// terminal app from interpreting ESC + next-char as Alt+key. Used by both the
-    /// keyboard toolbar's custom keys and the swipe gesture binding system.
-    /// `completion` runs once the last step is out, after any ESC delay.
-    func sendSequenceSteps(_ steps: [SequenceStep], completion: (() -> Void)? = nil) {
-        var index = 0
-        func sendNext() {
-            guard index < steps.count else { completion?(); return }
-            let step = steps[index]
-            index += 1
-            let data = step.terminalData()
-            let encoded: Bool
-            if case .keyCombo(let combo) = step {
-                encoded = sendKeyCombo(combo)
-            } else {
-                encoded = false
-            }
-            if !encoded, !data.isEmpty {
-                sendSequenceData(data)
-            }
-            // If this step's data ends with ESC and there are more steps,
-            // delay before sending the next so the terminal doesn't merge
-            // ESC with the following byte as an Alt sequence.
-            if data.last == 0x1B, index < steps.count {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                    sendNext()
-                }
-            } else {
-                sendNext()
-            }
+    var macroTarget: KeyboardButtonDelegate? { self }
+    var macroView: UIView? { self as? UIView }
+    var canReceiveMacro: Bool { true }
+    func macroKeyboardRestorer() -> () -> Void {
+        guard let view = macroView, view.isFirstResponder else { return {} }
+        return { [weak view] in
+            guard let view, !view.isFirstResponder else { return }
+            _ = view.becomeFirstResponder()
         }
-        sendNext()
+    }
+    func sendPaste(_ text: String) -> Bool {
+        sendSequenceData(SequenceStep.typed(text))
+        return true
+    }
+    func performSwipePreset(_ preset: SwipeGesturePreset) {
+        guard let name = (preset.tabFallback ?? preset).notificationName else { return }
+        NotificationCenter.default.post(name: name, object: macroView)
+    }
+
+    /// Runs a sequence. `completion` runs once the last step is out.
+    func sendSequenceSteps(_ steps: [SequenceStep], completion: (() -> Void)? = nil) {
+        KeyMacroRunner.shared.run(steps, on: self, completion: completion)
     }
 }
 
@@ -80,6 +85,19 @@ struct KeyModifiers: OptionSet, Hashable {
         if contains(.shift) { flags.insert(.shift) }
         if contains(.command) { flags.insert(.command) }
         return flags
+    }
+}
+
+extension SequenceStep.KeyCombo {
+    var keyModifiers: KeyModifiers {
+        modifiers.reduce(into: []) { result, modifier in
+            switch modifier {
+            case .ctrl: result.insert(.control)
+            case .alt: result.insert(.alt)
+            case .shift: result.insert(.shift)
+            case .cmd: result.insert(.command)
+            }
+        }
     }
 }
 

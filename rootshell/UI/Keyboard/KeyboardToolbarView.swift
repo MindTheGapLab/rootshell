@@ -602,9 +602,10 @@ class KeyboardToolbarView: UIView {
     /// Callback when toggle tab bar button is tapped
     var onToggleTabBarRequested: (() -> Void)?
 
-    /// Callbacks for the pane zoom buttons
+    /// Callbacks for the pane layout buttons
     var onChoosePaneToZoomRequested: (() -> Void)?
     var onTogglePaneZoomRequested: (() -> Void)?
+    var onEqualizePanesRequested: (() -> Void)?
     var onDictationRequested: () -> Void = {
         NotificationCenter.default.post(name: .toggleDictation, object: nil)
     }
@@ -646,6 +647,9 @@ class KeyboardToolbarView: UIView {
 
     /// Callback when the git diff button is tapped
     var onGitDiffRequested: (() -> Void)?
+
+    /// Callback when the image gallery button is tapped
+    var onImageGalleryRequested: (() -> Void)?
 
     /// Callback when drawer opens/closes (for height updates)
     var onDrawerStateChanged: (() -> Void)?
@@ -1645,7 +1649,7 @@ class KeyboardToolbarView: UIView {
             button.accessibilityLabel = keyID.displayName
             button.delegate = self
             return button
-        case .pictureInPicture, .remoteDisplays, .choosePaneToZoom, .togglePaneZoom, .gitDiff:
+        case .pictureInPicture, .remoteDisplays, .choosePaneToZoom, .togglePaneZoom, .equalizePanes, .gitDiff, .imageGallery:
             let button = KeyboardSymbolButton(key: keyID.keyValue, display: .icon(keyID.iconName ?? ""), sizes: sizes)
             button.accessibilityLabel = keyID.displayName
             button.delegate = self
@@ -1664,7 +1668,7 @@ class KeyboardToolbarView: UIView {
 
         let key = "__custom_\(uuid.uuidString)__"
         let display: KeyboardSymbolButton.DisplayType
-        if let iconName = customKey.iconName {
+        if let iconName = customKey.availableIconName {
             display = .icon(iconName)
         } else {
             display = .text(String(customKey.label.prefix(2)))
@@ -2667,12 +2671,20 @@ extension KeyboardToolbarView: KeyboardButtonDelegate {
             onGitDiffRequested?()
             return
         }
+        if key == KeyID.imageGallery.keyValue {
+            onImageGalleryRequested?()
+            return
+        }
         if key == KeyID.choosePaneToZoom.keyValue {
             onChoosePaneToZoomRequested?()
             return
         }
         if key == KeyID.togglePaneZoom.keyValue {
             onTogglePaneZoomRequested?()
+            return
+        }
+        if key == KeyID.equalizePanes.keyValue {
+            onEqualizePanesRequested?()
             return
         }
         if key == KeyID.dictation.keyValue {

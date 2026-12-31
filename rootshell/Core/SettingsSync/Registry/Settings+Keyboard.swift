@@ -16,9 +16,11 @@ extension TerminalWritingAssistanceMode: SettingValue {}
 extension KeyboardArrowJoystickButton.Mode: SettingValue {}
 extension TerminalTouchKeyboardModel.FloatingGlassStyle: SettingValue {}
 extension TerminalTouchKeyboardModel.Height: SettingValue {}
+extension TerminalTouchKeyboardModel.FrontWidth: SettingValue {}
 extension TerminalTouchKeyboardModel.Style: SettingValue {}
 extension TerminalTouchKeyboardModel.Layout: SettingValue {}
 extension TerminalTouchKeyboardModel.PhosphorColor: SettingValue {}
+extension TerminalTouchKeyboardModel.CornerLabels: SettingValue {}
 
 nonisolated extension Settings {
     enum Keyboard {
@@ -53,6 +55,24 @@ nonisolated extension Settings {
         static let touchCharacterPreview = SettingKey(
             "terminalTouchKeyboardCharacterPreview", default: true, group: .keyboard, policy: .localByDefault,
             configKey: "terminal-touch-keyboard-character-preview", title: String(localized: "Character Preview"))
+        static let touchFlicks = SettingKey(
+            "terminalTouchKeyboardFlicks", default: true, group: .keyboard, policy: .localByDefault,
+            configKey: "terminal-touch-keyboard-flicks",
+            title: String(localized: "Flick Up for Symbols", comment: "Setting title"))
+        static let touchHoldSymbols = SettingKey(
+            "terminalTouchKeyboardHoldSymbols", default: true, group: .keyboard, policy: .localByDefault,
+            configKey: "terminal-touch-keyboard-hold-symbols",
+            title: String(localized: "Hold for Symbols", comment: "Setting title"))
+        /// What each direction does is part of `KeyboardToolbar.touchKeys`.
+        static let touchTwoFingerSwipes = SettingKey(
+            "terminalTouchKeyboardTwoFingerSwipes", default: true, group: .keyboard, policy: .localByDefault,
+            configKey: "terminal-touch-keyboard-two-finger-swipes",
+            title: String(localized: "Two-Finger Swipes", comment: "Setting title"))
+        static let touchCornerLabels = SettingKey(
+            "terminalTouchKeyboardCornerLabels", default: TerminalTouchKeyboardModel.CornerLabels.all,
+            group: .keyboard, policy: .localByDefault,
+            configKey: "terminal-touch-keyboard-corner-labels",
+            title: String(localized: "Corner Labels", comment: "Setting title"))
         static let touchHeight = SettingKey(
             "terminalTouchKeyboardHeight", default: TerminalTouchKeyboardModel.Height.large,
             group: .keyboard, policy: .localByDefault,
@@ -61,6 +81,10 @@ nonisolated extension Settings {
         static let touchHeightDuoFront = SettingKey<TerminalTouchKeyboardModel.Height?>(
             "terminalTouchKeyboardHeightDuoFront", default: nil, group: .keyboard, policy: .localByDefault,
             configKey: "terminal-touch-keyboard-height-duo-front", title: String(localized: "Front Display Keyboard Height"))
+        static let touchWidthDuoFront = SettingKey(
+            "terminalTouchKeyboardWidthDuoFront", default: TerminalTouchKeyboardModel.FrontWidth.full,
+            group: .keyboard, policy: .localByDefault,
+            configKey: "terminal-touch-keyboard-width-duo-front", title: String(localized: "Front Display Keyboard Width"))
         /// Splits the docked keys on iPad and on iPhone Duo's flat inner display, as a bent fold does.
         static let touchSplit = SettingKey(
             "terminalTouchKeyboardSplit", default: false, group: .keyboard, policy: .localByDefault,
@@ -94,7 +118,8 @@ nonisolated extension Settings {
         static let touchClickSound = SettingKey(
             "terminalTouchKeyboardClickSound", default: false, group: .keyboard, policy: .localByDefault,
             configKey: "terminal-touch-keyboard-click-sound", title: String(localized: "Key Click Sounds"))
-        /// Scales the Space-hold cursor drag on both the Terminal Keyboard and Apple's keyboard.
+        /// Scales the Space-hold cursor drag on both the Terminal Keyboard and Apple's keyboard,
+        /// and the Terminal Keyboard's two-finger one.
         static let spaceCursorSpeed = SettingKey(
             "spaceCursorSpeed", default: 1.0, group: .keyboard, policy: .localByDefault,
             configKey: "space-cursor-speed", range: 0.5...3, title: String(localized: "Cursor Speed"))
@@ -165,7 +190,8 @@ nonisolated extension Settings {
         static let all: [AnySettingDefinition] = [
             swapCommandOption.erased, optionKeyAsAlt.erased, forceASCIIKeyboard.erased, doubleSpaceForPeriod.erased, composeAutocorrect.erased,
             writingAssistance.erased, touchEnabled.erased, touchInTextFields.erased, touchLayout.erased, touchLayouts.erased, touchSuggestions.erased, touchHaptics.erased, touchCharacterPreview.erased,
-            touchHeight.erased, touchHeightDuoFront.erased, touchSplit.erased, touchGlyphs.erased, touchStyle.erased, touchThemeAware.erased, touchLetterPrediction.erased,
+            touchFlicks.erased, touchHoldSymbols.erased, touchTwoFingerSwipes.erased, touchCornerLabels.erased,
+            touchHeight.erased, touchHeightDuoFront.erased, touchWidthDuoFront.erased, touchSplit.erased, touchGlyphs.erased, touchStyle.erased, touchThemeAware.erased, touchLetterPrediction.erased,
             touchSteampunkThemeAwareKeycaps.erased, touchGlassThemeKeys.erased, touchPhosphorColor.erased, touchNeonBrightness.erased, touchClickSound.erased,
             spaceCursorSpeed.erased, touchStatePerTab.erased, touchSystemFloating.erased, touchFloatingGlassStyle.erased, touchFloatingGlassTintOpacity.erased,
             touchChooserPresented.erased,
@@ -205,6 +231,16 @@ nonisolated extension Settings {
             "keyboardToolbarHideInFullScreenApps", default: true, group: .keyboardToolbar, policy: .localByDefault,
             configKey: "keyboard-toolbar-hide-in-full-screen-apps",
             title: String(localized: "Hide Keyboard in Full-Screen Apps", comment: "Setting title"))
+        /// Off sends the hiding swipe to the app as well, so it scrolls.
+        static let fullScreenSwipeOnlyHides = SettingKey(
+            "keyboardToolbarFullScreenSwipeOnlyHides", default: true, group: .keyboardToolbar, policy: .localByDefault,
+            configKey: "keyboard-toolbar-full-screen-swipe-only-hides",
+            title: String(localized: "First Swipe Only Hides Keyboard", comment: "Setting title"))
+        /// Off keeps the hidden state with the pane that was swiped.
+        static let hideInAllTerminals = SettingKey(
+            "keyboardToolbarHideInAllTerminals", default: true, group: .keyboardToolbar, policy: .localByDefault,
+            configKey: "keyboard-toolbar-hide-in-all-terminals",
+            title: String(localized: "Hide Keyboard in All Terminals", comment: "Setting title"))
         static let resizeGridInScrollback = SettingKey(
             "keyboardToolbarResizeGridInScrollback", default: false, group: .keyboardToolbar, policy: .localByDefault,
             configKey: "keyboard-toolbar-resize-grid-in-scrollback",
@@ -291,6 +327,10 @@ nonisolated extension Settings {
         static let keyColors = SettingKey<Data?>(
             "keyboardToolbarKeyColors", default: nil, group: .keyboardToolbar, policy: .localByDefault,
             title: String(localized: "Individual Toolbar Key Colors", comment: "Setting title"))
+        /// Changes to what the terminal keyboard's keys do on a flick, a hold or a two-finger swipe, as JSON.
+        static let touchKeys = SettingKey<Data?>(
+            "terminalTouchKeyboardLetterKeys", default: nil, group: .keyboardToolbar, policy: .localByDefault,
+            title: String(localized: "Keyboard Keys", comment: "Setting title"))
         static let drawerToggleMode = SettingKey(
             "keyboardToolbarDrawerToggleMode", default: DrawerToggleMode.stack, group: .keyboardToolbar, policy: .localByDefault,
             configKey: "keyboard-toolbar-drawer-toggle-mode",
@@ -320,11 +360,13 @@ nonisolated extension Settings {
             drawerOpenByDefault.erased, drawerToggleMode.erased, keycaps.erased, style.erased,
             glyphColoring.erased, glyphColor.erased, glyphColorModifiers.erased, glyphColorNavigation.erased,
             glyphColorSymbols.erased, glyphColorActions.erased, glyphColorCustomKeys.erased, keyColors.erased,
+            touchKeys.erased,
             sizePhone.erased, sizePad.erased, sizeDuoInner.erased, sizeDuoFront.erased,
             minKeyWidthPhone.erased, minKeyWidthPad.erased, minKeyWidthDuoInner.erased, minKeyWidthDuoFront.erased,
             persistent.erased, showWithHardwareKeyboard.erased, arrowJoystickMode.erased,
             remoteScreenStripExpanded.erased, glassBarWithTerminalKeyboard.erased, hideInScrollback.erased,
-            resizeGridInScrollback.erased, hideInFullScreenApps.erased, hasSeenPinHint.erased,
+            resizeGridInScrollback.erased, hideInFullScreenApps.erased, fullScreenSwipeOnlyHides.erased,
+            hideInAllTerminals.erased, hasSeenPinHint.erased,
         ]
 
         /// The key holding a context's layout.

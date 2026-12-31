@@ -46,6 +46,11 @@ struct GitOutput: @unchecked Sendable {
         buffer = ""
     }
 
+    /// Flushes once enough has built up, so a long listing is not held whole.
+    mutating func flushIfLarge() {
+        if buffer.utf8.count >= 64 * 1024 { flush() }
+    }
+
     /// Write text directly without buffering.
     func writeDirect(_ text: String) {
         write(text)
@@ -64,6 +69,42 @@ struct GitOutput: @unchecked Sendable {
             text = text.replacingOccurrences(of: "\u{1b}\\[[0-9;]*m", with: "", options: .regularExpression)
         }
         return text
+    }
+}
+
+/// Quotes a value as a string literal of the language that will evaluate it.
+enum GitQuoting: String, CaseIterable {
+    case shell, perl, python, tcl
+
+    func quote(_ text: String) -> String {
+        let delimiter: Unicode.Scalar = self == .tcl ? "\"" : "'"
+        var result = String.UnicodeScalarView()
+        result.append(delimiter)
+        // By scalar: as a Character, a quote followed by a combining mark is not "'".
+        for scalar in text.unicodeScalars {
+            if let escaped = escape(scalar) {
+                result.append(contentsOf: escaped.unicodeScalars)
+            } else {
+                result.append(scalar)
+            }
+        }
+        result.append(delimiter)
+        return String(result)
+    }
+
+    private func escape(_ scalar: Unicode.Scalar) -> String? {
+        switch (self, scalar) {
+        case (.shell, "'"), (.shell, "!"): return "'\\\(scalar)'"
+        case (.perl, "'"), (.perl, "\\"), (.python, "'"), (.python, "\\"): return "\\\(scalar)"
+        case (.python, "\n"), (.tcl, "\n"): return "\\n"
+        case (.tcl, "["), (.tcl, "]"), (.tcl, "{"), (.tcl, "}"), (.tcl, "$"), (.tcl, "\\"), (.tcl, "\""):
+            return "\\\(scalar)"
+        case (.tcl, "\u{0C}"): return "\\f"
+        case (.python, "\r"), (.tcl, "\r"): return "\\r"
+        case (.tcl, "\t"): return "\\t"
+        case (.tcl, "\u{0B}"): return "\\v"
+        default: return nil
+        }
     }
 }
 

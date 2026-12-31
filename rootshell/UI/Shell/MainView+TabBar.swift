@@ -175,8 +175,7 @@ extension MainView {
     /// Returns keyboard shortcut string for a tab at the given index
     /// Only returns shortcuts for tabs 1-9 when the setting is enabled
     func keyboardShortcut(for index: Int) -> String? {
-        guard showTabShortcutIndicators, index < 9 else { return nil }
-        return "⌘\(index + 1)"
+        showTabShortcutIndicators ? TabOrderRules.shortcutIndicator(at: index) : nil
     }
 
     /// The hidden-tab-bar switch HUD for the selected tab. Passes the
@@ -288,7 +287,6 @@ extension MainView {
             onShowConnectionInfo: { tab in showConnectionInfo(for: tab) },
             canTransferToNearby: { tab in canTransferTabToNearby(tab) },
             onTransferToNearby: { tab in transferTabToNearby(tab) },
-            onMoveTabToNewWindow: { tab in moveTabToNewWindow(tab) },
             onMoveTabsToNewWindow: { ids in moveTabsToNewWindow(ids) },
             onNewTmuxWindow: { tab in requestTmuxNewWindow(for: tab) },
             onShowTmuxSessions: { tab in showTmuxSessions(for: tab) },
@@ -316,13 +314,8 @@ extension MainView {
         startTrzszTransfer(tabId: tab.id, leaf: leaf)
     }
 
-    func moveTabToNewWindow(_ tab: TabModel) {
-        guard TabTransferCoordinator.shared.canTransfer(tab) else { return }
-        moveTabsToNewWindow([tab.id])
-    }
-
-    /// Stage a group / gateway (one or more tabs) and open a fresh window that
-    /// claims them on appear. Generalizes `moveTabToNewWindow`.
+    /// Stage one or more tabs and open a fresh window that claims them on
+    /// appear.
     func moveTabsToNewWindow(_ tabIDs: [UUID]) {
         guard TabTransferCoordinator.canOfferWindowTransfers, !tabIDs.isEmpty else { return }
         TabTransferCoordinator.shared.prepareMoveTabsToNewWindow(tabIDs, from: windowId)

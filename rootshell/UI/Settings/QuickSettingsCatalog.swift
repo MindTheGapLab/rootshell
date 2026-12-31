@@ -1,3 +1,4 @@
+import RootshellEffects
 import SwiftUI
 
 /// Deliberate opt-in: being a scalar registry value does not make a setting safe
@@ -25,6 +26,8 @@ struct QuickSetting: Identifiable {
     var unavailableReason: () -> String? = { nil }
     /// Per-font entries store a blob; their editor's choices are the validation.
     var validatesWithEditor = false
+    /// Values a color editor takes besides hex, with their names.
+    var colorKeywords: [String: String] = [:]
     let read: () -> CodableValue?
     let write: (CodableValue?) -> Void
     var id: String { definition.name }
@@ -40,6 +43,7 @@ struct QuickSetting: Identifiable {
         let value = read()
         if case .choices(let choices) = editor,
            let choice = choices().first(where: { $0.value == value }) { return choice.title }
+        if case .string(let text)? = value, let name = colorKeywords[text] { return name }
         return value?.displayString ?? String(localized: "Default")
     }
 
@@ -64,7 +68,7 @@ struct QuickSetting: Identifiable {
                 return String(localized: "Enter a value from \(range.lowerBound.formatted()) to \(range.upperBound.formatted()).")
             }
         case .color:
-            if case .string(let hex) = value, !QuickSettingsInput.isHexColor(hex) {
+            if case .string(let hex) = value, colorKeywords[hex] == nil, !QuickSettingsInput.isHexColor(hex) {
                 return String(localized: "Enter a six-digit hex color, such as #AABBCC.")
             }
         case .text:
@@ -80,6 +84,12 @@ struct QuickSetting: Identifiable {
     func requiring(_ reason: @escaping () -> String?) -> Self {
         var copy = self
         copy.unavailableReason = reason
+        return copy
+    }
+
+    func acceptingColors(_ keywords: [String: String]) -> Self {
+        var copy = self
+        copy.colorKeywords = keywords
         return copy
     }
 
@@ -248,7 +258,15 @@ enum QuickSettingsCatalog {
             number(Settings.Cursor.opacity, 0...1, step: 0.05, set: { CursorManager.shared.cursorOpacity = $0 }),
             integer(Settings.Cursor.thickness, -4...10, set: { CursorManager.shared.cursorThickness = $0 }),
             integer(Settings.Cursor.height, -4...10, set: { CursorManager.shared.cursorHeight = $0 }),
-            entry(Settings.Cursor.color, .color, set: { CursorManager.shared.cursorColor = $0 }),
+            number(Settings.Cursor.cornerRadius, 0...1, step: 0.05, set: { CursorManager.shared.cursorCornerRadius = $0 }),
+            toggle(Settings.Cursor.allowShapeChange, set: { CursorManager.shared.cursorAllowShapeChange = $0 }),
+            choices(Settings.Cursor.inactiveStyle, label: { $0.displayName }, set: { CursorManager.shared.cursorInactiveStyle = $0 }),
+            toggle(Settings.Cursor.line, set: { CursorManager.shared.cursorLine = $0 }),
+            toggle(Settings.Cursor.shadow, set: { CursorManager.shared.cursorShadow = $0 }),
+            toggle(Settings.Cursor.autoContrast, set: { CursorManager.shared.cursorAutoContrast = $0 }),
+            entry(Settings.Cursor.color, .color, set: { CursorManager.shared.cursorColor = $0 })
+                .acceptingColors([CursorManager.matchTextColor: CursorColorSource.matchText.displayName])
+                .annotated(String(localized: "Enter \(CursorManager.matchTextColor) to match the text under the cursor.")),
             entry(Settings.Cursor.textColor, .color, set: { CursorManager.shared.cursorTextColor = $0 }),
         ]
         entries += [
@@ -261,6 +279,7 @@ enum QuickSettingsCatalog {
                 .requiring { SelectionManager.shared.selectionMode == .custom ? nil : String(localized: "Choose Custom Selection Style first.") },
             entry(Settings.Selection.backgroundHex, .color, set: { SelectionManager.shared.customBackgroundHex = $0 })
                 .requiring { SelectionManager.shared.selectionMode == .custom ? nil : String(localized: "Choose Custom Selection Style first.") },
+            choices(Settings.Shaders.paneFocusEffect, label: { $0.title }),
             choices(Settings.Shaders.animationMode, label: { $0.displayName }, set: { ShaderManager.shared.animationMode = $0 }),
             toggle(Settings.Shaders.themeGradientBackdrop, set: { EffectManager.shared.isBackdropEnabled = $0 }),
             toggle(Settings.Shaders.textAboveEffect, set: { EffectManager.shared.isTextAboveEffectEnabled = $0 }),
@@ -284,6 +303,7 @@ enum QuickSettingsCatalog {
                 SettingsStore.shared.get(Settings.Window.splitFocusBorderColor) == .custom ? nil : String(localized: "Choose Custom Split Border Color first.")
             },
             toggle(Settings.Window.roundedPanes),
+            toggle(Settings.Gestures.equalizeFromDivider),
             toggle(Settings.Window.confirmBeforeClosingPane),
             toggle(Settings.Window.confirmBeforeClosingTab),
         ]
@@ -370,7 +390,7 @@ enum QuickSettingsCatalog {
             entry(Settings.Connections.typingPredictionCutoff, .choices {
                 SSHTransportSettingsView
                     .typingPredictionCutoffChoices(including: SettingsStore.shared.get(Settings.Connections.typingPredictionCutoff))
-                    .map { .init(id: String($0), title: String(localized: "\($0) ms"), value: .int($0)) }
+                    .map { .init(id: String($0), title: SSHTransportSettingsView.typingPredictionCutoffLabel($0), value: .int($0)) }
             }).requiring { SettingsStore.shared.get(Settings.Connections.typingPrediction) ? nil : String(localized: "Enable Typing Prediction first.") },
             toggle(Settings.Connections.typingPredictionUnderline),
             toggle(Settings.Connections.publicKeyAuthProbe),
@@ -380,7 +400,9 @@ enum QuickSettingsCatalog {
                 NotificationCenter.default.post(name: .sshHealthMonitoringToggled, object: nil, userInfo: ["enabled": $0])
             }),
             entry(Settings.Connections.healthProbeInterval, .choices {
-                [1, 5, 10, 15, 30, 60].map { .init(id: String($0), title: String(localized: "\($0) seconds"), value: .int($0)) }
+                SSHTransportSettingsView
+                    .probeIntervalChoices(including: SettingsStore.shared.get(Settings.Connections.healthProbeInterval))
+                    .map { .init(id: String($0), title: SSHTransportSettingsView.probeIntervalLabel($0), value: .int($0)) }
             }, set: {
                 SettingsStore.shared.set(Settings.Connections.healthProbeInterval, $0)
                 NotificationCenter.default.post(name: .sshHealthProbeIntervalChanged, object: nil, userInfo: ["interval": $0])
@@ -390,6 +412,9 @@ enum QuickSettingsCatalog {
             toggle(Settings.Multiplexer.tmuxSessionDiscovery),
             toggle(Settings.Multiplexer.zellijSessionDiscovery),
             toggle(Settings.Multiplexer.herdrSessionDiscovery),
+            toggle(Settings.Multiplexer.herdrCoreSessionDiscovery),
+            toggle(Settings.Multiplexer.herdrCoreShowMachines),
+            toggle(Settings.Multiplexer.herdrCoreShowBackground),
             toggle(Settings.Multiplexer.zmxSessionDiscovery),
             toggle(Settings.Multiplexer.rexSessionDiscovery),
             toggle(Settings.Multiplexer.rexRemoteControl),
@@ -418,6 +443,7 @@ enum QuickSettingsCatalog {
                 AgentAttentionCenter.shared.setDetectionEnabled($0)
             }),
             toggle(Settings.CodingAgents.attentionBadges),
+            toggle(Settings.CodingAgents.imagePreviews),
             toggle(Settings.Notifications.taskDetection, set: {
                 SettingsStore.shared.set(Settings.Notifications.taskDetection, $0)
                 AgentAttentionCenter.shared.setTaskDetectionEnabled($0)

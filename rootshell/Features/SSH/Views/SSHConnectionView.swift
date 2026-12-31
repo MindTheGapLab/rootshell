@@ -223,6 +223,8 @@ struct SSHConnectionView: View {
     /// Deep links also prefill the form. Only a failed pane supplies a reason.
     let initialConfig: SSHConfig?
     let retryFailure: SSHConnectionFailure?
+    let retryProfile: SSHRetryProfileUpdate?
+    @State private var saveToRetryProfile = false
     let onRetryAutoStartEdit: (() -> Void)?
     
     /// Optional initial browse selection (from MainView CMD+B)
@@ -286,6 +288,7 @@ struct SSHConnectionView: View {
     init(
         initialConfig: SSHConfig? = nil,
         retryFailure: SSHConnectionFailure? = nil,
+        retryProfile: SSHRetryProfileUpdate? = nil,
         onRetryAutoStartEdit: (() -> Void)? = nil,
         initialBrowseSelection: BrowseHostSelection? = nil,
         onConnect: @escaping (SSHConfig?, SplitOption) -> Void,
@@ -307,6 +310,7 @@ struct SSHConnectionView: View {
     ) {
         self.initialConfig = initialConfig
         self.retryFailure = retryFailure
+        self.retryProfile = retryProfile
         self.onRetryAutoStartEdit = onRetryAutoStartEdit
         self.initialBrowseSelection = initialBrowseSelection
         self.onConnect = onConnect
@@ -820,6 +824,20 @@ struct SSHConnectionView: View {
                 }
             }
             
+            if let retryProfile {
+                Section {
+                    Toggle(isOn: $saveToRetryProfile) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Save Settings to Profile")
+                            Text(retryProfile.name)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .themedRow()
+                }
+            }
+
             sshServerSection
             sshAuthenticationSection
             DeferredSSHContent { sshAdvancedSection }
@@ -2068,7 +2086,7 @@ struct SSHConnectionView: View {
         ? SSHAgentConfig(
             enabled: true,
             approvalMode: agentApprovalMode,
-            forwardedKeyIDs: agentForwardAllKeys ? [] : agentSelectedKeyIDs
+            forwardedKeys: agentForwardAllKeys ? .all : .only(agentSelectedKeyIDs)
         )
         : nil
 
@@ -2087,7 +2105,7 @@ struct SSHConnectionView: View {
             ? GPGAgentConfig(
                 enabled: true,
                 approvalMode: gpgAgentApprovalMode,
-                forwardedKeyIDs: gpgForwardAllKeys ? [] : gpgSelectedKeyIDs,
+                forwardedKeys: gpgForwardAllKeys ? .all : .only(gpgSelectedKeyIDs),
                 remoteSocketPath: gpgRemoteSocketPath.trimmingCharacters(in: .whitespaces).isEmpty
                     ? GPGAgentConfig.defaultRemoteSocketPath
                     : gpgRemoteSocketPath.trimmingCharacters(in: .whitespaces)
@@ -2225,11 +2243,10 @@ struct SSHConnectionView: View {
         // Build agent config if enabled
         let agentConfig: SSHAgentConfig
         if enableAgentForwarding {
-            let keyIDs = agentForwardAllKeys ? Set<UUID>() : agentSelectedKeyIDs
             agentConfig = SSHAgentConfig(
                 enabled: true,
                 approvalMode: agentApprovalMode,
-                forwardedKeyIDs: keyIDs
+                forwardedKeys: agentForwardAllKeys ? .all : .only(agentSelectedKeyIDs)
             )
         } else {
             agentConfig = .disabled
@@ -2248,7 +2265,7 @@ struct SSHConnectionView: View {
             gpgConfig = GPGAgentConfig(
                 enabled: true,
                 approvalMode: gpgAgentApprovalMode,
-                forwardedKeyIDs: gpgForwardAllKeys ? [] : gpgSelectedKeyIDs,
+                forwardedKeys: gpgForwardAllKeys ? .all : .only(gpgSelectedKeyIDs),
                 remoteSocketPath: trimmedPath.isEmpty
                     ? GPGAgentConfig.defaultRemoteSocketPath
                     : trimmedPath
@@ -2344,13 +2361,23 @@ struct SSHConnectionView: View {
             return
         }
         
-        // A regular connection is still usable if a Keychain write fails.
-        // A new profile must never point to a password we failed to save.
+        // A profile must never point to a password we failed to save.
         do {
-            try saveRequestedPasswords(required: profileName != nil)
+            var profileConfig = config
+            if saveToRetryProfile || profileName != nil {
+                profileConfig.keyResolutionHints = KeyResolutionHint.hints(for: config)
+            }
+            let submission = SSHProfileSubmission(
+                config: profileConfig, passwordDraft: passwordDraft, savePassword: savePassword,
+                hops: jumpHops.map { .init(originalIndex: $0.originalIndex, savePassword: $0.savePassword) }
+            )
+            try submission.save(to: retryProfile, saveToRetryProfile: &saveToRetryProfile,
+                                creatingProfile: profileName != nil) { value, host, port, username in
+                try SSHPasswordManager.shared.savePassword(value, host: host, port: port, username: username)
+            }
             if let profileName, let onProfileConnect {
                 var profile = try ConnectionProfileManager.shared.createProfile(
-                    name: profileName, sshConfig: profileConfig(from: config), connectionProtocol: connectionProtocol
+                    name: profileName, sshConfig: submission.config, connectionProtocol: connectionProtocol
                 )
                 // Keep one-time credentials only for this connection.
                 profile.sshConfig = config
@@ -2414,42 +2441,6 @@ struct SSHConnectionView: View {
         close()
     }
     
-    private func saveRequestedPasswords(required: Bool) throws {
-        func save(_ password: String, host: String, port: Int, username: String) throws {
-            do {
-                try SSHPasswordManager.shared.savePassword(password, host: host, port: port, username: username)
-            } catch {
-                if required { throw error }
-            }
-        }
-        // A prefilled value may have been deleted while this sheet was open.
-        if authMethod == .password, let password = passwordDraft.valueToSave(requested: savePassword),
-           let port = Int(port) {
-            try save(password, host: hostname.trimmingCharacters(in: .whitespacesAndNewlines), port: port,
-                     username: username.trimmingCharacters(in: .whitespacesAndNewlines))
-        }
-        for hop in jumpHops where hop.authMethod == .password && hop.savePassword && !hop.password.isEmpty {
-            guard let port = hop.portNumber else { continue }
-            try save(hop.password, host: hop.trimmedHost, port: port, username: hop.trimmedUsername)
-        }
-    }
-
-    private func profileConfig(from config: SSHConfig) -> SSHConfig {
-        var saved = config
-        if case .password = config.authMethod {
-            saved.authMethod = savePassword ? .savedPassword : .password("")
-        }
-        saved.jumpChain = zip(config.jumpChain, jumpHops).map { hop, draft in
-            var savedHop = hop
-            if case .password = hop.authMethod {
-                savedHop.authMethod = draft.savePassword ? .savedPassword : .password("")
-            }
-            return savedHop
-        }
-        saved.keyResolutionHints = KeyResolutionHint.hints(for: saved)
-        return saved
-    }
-
     private func chooseSession(for profileID: UUID) {
         let sessions = ProfileSession.open(for: profileID)
         if sessions.isEmpty {
@@ -2890,14 +2881,12 @@ struct SSHConnectionView: View {
             jumpHops = hops
         }
         
-        // Restore agent forwarding settings if present
-        if let agentConfig = entry.agentConfig {
-            enableAgentForwarding = agentConfig.enabled
-            agentApprovalMode = agentConfig.approvalMode
-            // Empty forwardedKeyIDs means "forward all keys"
-            agentForwardAllKeys = agentConfig.forwardedKeyIDs.isEmpty
-            agentSelectedKeyIDs = agentConfig.forwardedKeyIDs
-        }
+        // Entries without a config must clear the previous entry's forwarding.
+        let agentConfig = entry.agentConfig ?? .disabled
+        enableAgentForwarding = agentConfig.enabled
+        agentApprovalMode = agentConfig.approvalMode
+        agentForwardAllKeys = agentConfig.forwardedKeys.isAll
+        agentSelectedKeyIDs = agentConfig.forwardedKeys.selectedIDs
 
         // Restore GPG agent forwarding settings from the selected
         // entry. The else branch is load-bearing: if the user
@@ -2907,8 +2896,8 @@ struct SSHConnectionView: View {
         if let gpg = entry.gpgAgentConfig {
             enableGPGAgentForwarding = gpg.enabled
             gpgAgentApprovalMode = gpg.approvalMode
-            gpgForwardAllKeys = gpg.forwardedKeyIDs.isEmpty
-            gpgSelectedKeyIDs = gpg.forwardedKeyIDs
+            gpgForwardAllKeys = gpg.forwardedKeys.isAll
+            gpgSelectedKeyIDs = gpg.forwardedKeys.selectedIDs
             gpgRemoteSocketPath = gpg.remoteSocketPath
         } else {
             enableGPGAgentForwarding = false
@@ -2990,20 +2979,24 @@ struct SSHConnectionView: View {
 
     private func restoreSSHOptions(from config: SSHConfig) {
         // Saved hop passwords stay in the Keychain.
-        jumpHops = config.jumpChain.map { JumpHostDraft(config: $0, hints: config.keyResolutionHints) }
+        jumpHops = config.jumpChain.enumerated().map { index, hop in
+            var draft = JumpHostDraft(config: hop, hints: config.keyResolutionHints)
+            draft.originalIndex = index
+            return draft
+        }
         
         // Set agent forwarding settings
         enableAgentForwarding = config.agentConfig.enabled
         agentApprovalMode = config.agentConfig.approvalMode
-        agentForwardAllKeys = config.agentConfig.forwardedKeyIDs.isEmpty
-        agentSelectedKeyIDs = config.agentConfig.forwardedKeyIDs
+        agentForwardAllKeys = config.agentConfig.forwardedKeys.isAll
+        agentSelectedKeyIDs = config.agentConfig.forwardedKeys.selectedIDs
 
         // Set GPG agent forwarding settings
         enableGPGAgentForwarding = config.gpgAgentConfig.enabled
         enableAskpass = config.askpassConfig.enabled
         gpgAgentApprovalMode = config.gpgAgentConfig.approvalMode
-        gpgForwardAllKeys = config.gpgAgentConfig.forwardedKeyIDs.isEmpty
-        gpgSelectedKeyIDs = config.gpgAgentConfig.forwardedKeyIDs
+        gpgForwardAllKeys = config.gpgAgentConfig.forwardedKeys.isAll
+        gpgSelectedKeyIDs = config.gpgAgentConfig.forwardedKeys.selectedIDs
         gpgRemoteSocketPath = config.gpgAgentConfig.remoteSocketPath
 
         // Set port forwarding settings

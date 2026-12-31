@@ -19,6 +19,7 @@ enum SettingsSearchDestination: String, Hashable, CaseIterable {
     case palette
     case backgroundEffect
     case tabCloseEffects
+    case paneFocusEffects
     case backgroundEffectSidebar
     case backgroundEffectKeyboard
     case backgroundEffectWindow
@@ -33,10 +34,12 @@ enum SettingsSearchDestination: String, Hashable, CaseIterable {
     case battery
     case visor
     case toolbarKeys
+    case touchKeys
     case touchKeyboard
     case dictation
     case dictationModels
     case dictationVocabulary
+    case dictationCleanup
     case newTabAction
     case multiplexerTabCloseAction
     case keyboardShortcuts
@@ -80,6 +83,7 @@ enum SettingsSearchDestination: String, Hashable, CaseIterable {
     case multiplexerTmux
     case multiplexerZellij
     case multiplexerHerdr
+    case multiplexerHerdrCore
     case multiplexerZmx
     case multiplexerRex
     case codingAgents
@@ -178,6 +182,11 @@ extension SettingsSearchDestination {
             Meta(section: .appearance, title: String(localized: "Tab Close Effects"), systemImage: "sparkles.rectangle.stack",
                  keywords: ["close", "animation", "black hole", "shatter", "glass", "slime", "goo", "drip", "melt",
                             "crt", "tv", "television", "power off", "scanline", "retro"])
+        case .paneFocusEffects:
+            Meta(section: .appearance, title: String(localized: "Pane Focus Effects"), systemImage: "camera.metering.center.weighted",
+                 keywords: ["focus", "split", "pane", "animation", "blur", "lens", "camera", "autofocus", "jelly", "wobble",
+                            "ripple", "water", "foil", "shimmer", "sparkle", "pixie", "smoke", "fog", "glass", "ember", "fire",
+                            "degauss", "crt", "sleep", "doze"])
         case .backgroundEffect:
             Meta(section: .appearance, title: String(localized: "Background Effect"), systemImage: "sparkles",
                  keywords: ["effects", "wallpaper", "visuals", "aurora", "gradient", "theme gradient", "backdrop", "solar graph", "fireflies", "butterflies",
@@ -238,6 +247,10 @@ extension SettingsSearchDestination {
         case .toolbarKeys:
             Meta(section: .terminal, title: String(localized: "Toolbar Keys"), systemImage: "keyboard",
                  keywords: ["toolbar", "custom keys"])
+        case .touchKeys:
+            Meta(section: .terminal, title: String(localized: "Keyboard Keys"), systemImage: "arrow.up.square",
+                 keywords: ["flick", "swipe up", "hold", "long press", "symbols", "numbers", "secondary", "accents",
+                            "terminal keyboard", "custom keys", "remap", "letter keys", "shift key", "return key"])
         case .dictation:
             Meta(section: .terminal, title: String(localized: "Dictation"), systemImage: "mic",
                  keywords: ["dictation", "speech", "voice", "microphone", "speech to text", "transcribe", "parakeet",
@@ -251,6 +264,10 @@ extension SettingsSearchDestination {
             Meta(section: .terminal, title: String(localized: "Vocabulary Boost"), systemImage: "text.book.closed",
                  keywords: ["vocabulary", "custom words", "boost", "kubectl", "hostnames", "identifiers",
                             "context biasing", "sounds like"])
+        case .dictationCleanup:
+            Meta(section: .terminal, title: String(localized: "AI Cleanup"), systemImage: "sparkles",
+                 keywords: ["dictation", "cleanup", "ai", "model", "reasoning", "correct", "fix", "rewrite", "polish",
+                            "misheard", "punctuation", "filler words", "llm"])
         case .newTabAction:
             Meta(section: .terminal, title: String(localized: "New Tab Action"), systemImage: "plus.rectangle.on.rectangle",
                  keywords: ["new tab", "local", "ssh", "tmux", "last connection", "default"])
@@ -380,7 +397,7 @@ extension SettingsSearchDestination {
                  keywords: ["ssh", "transport", "health", "probe", "post-quantum", "kex"])
         case .multiplexers:
             Meta(section: .connections, title: String(localized: "Multiplexers"), systemImage: "rectangle.split.2x1",
-                 keywords: ["session manager", "multiplexer", "tmux", "zellij", "herdr", "zmx", "rex", "rootplex"])
+                 keywords: ["session manager", "multiplexer", "tmux", "zellij", "herdr", "herdr-core", "zmx", "rex", "rootplex"])
         case .multiplexerTmux:
             Meta(section: .connections, title: "tmux", systemImage: MultiplexerType.tmux.iconName,
                  keywords: ["multiplexer", "discover sessions", "discovery", "session name", "attach"])
@@ -390,6 +407,9 @@ extension SettingsSearchDestination {
         case .multiplexerHerdr:
             Meta(section: .connections, title: "herdr", systemImage: MultiplexerType.herdr.iconName,
                  keywords: ["multiplexer", "discover sessions", "discovery", "session name", "attach"])
+        case .multiplexerHerdrCore:
+            Meta(section: .connections, title: "herdr-core", systemImage: MultiplexerType.herdrCore.iconName,
+                 keywords: ["multiplexer", "discover sessions", "discovery"])
         case .multiplexerZmx:
             Meta(section: .connections, title: "zmx", systemImage: MultiplexerType.zmx.iconName,
                  keywords: ["multiplexer", "discover sessions", "discovery", "session name", "attach"])
@@ -398,7 +418,7 @@ extension SettingsSearchDestination {
                  keywords: ["multiplexer", "discover sessions", "discovery"])
         case .codingAgents:
             Meta(section: .terminal, title: String(localized: "Coding Agents"), systemImage: "sparkles.rectangle.stack",
-                 keywords: ["agent", "claude code", "codex", "copilot", "cursor", "opencode", "detect", "inbox", "attention", "badge"])
+                 keywords: ["agent", "claude code", "codex", "copilot", "cursor", "opencode", "detect", "inbox", "attention", "badge", "privacy"])
         case .taskDetection:
             Meta(section: .terminal, title: String(localized: "Command Detection"), systemImage: "clock.badge.checkmark",
                  keywords: ["command", "task", "long running", "sudo", "password", "prompt", "build", "test", "pytest",
@@ -481,9 +501,9 @@ extension SettingsSearchDestination {
         switch self {
         case .appIcon:
             return AppIconManager.isSupported
-        case .touchKeyboard:
+        case .touchKeyboard, .touchKeys:
             return !SearchBuild.isCatalyst && !SearchBuild.isVisionOS
-        case .dictation, .dictationModels, .dictationVocabulary:
+        case .dictation, .dictationModels, .dictationVocabulary, .dictationCleanup:
             return DictationSupport.isCompiled
         case .promptAndUsername, .bookmarkedLocations, .locationDiary:
             return !SearchBuild.isCatalyst
@@ -539,7 +559,7 @@ extension SettingsSection {
         case .aiAssistant: ["providers", "mcp", "agent", "text size"]
         case .general: ["privacy", "data", "icloud", "location", "sync", "live activity",
                         "notifications", "sound", "bell", "reminders"]
-        case .vpn: ["networking", "tunnel", "tailscale", "tailnet", "headscale", "coordination server", "auth key", "pre-auth key", "wireguard", "disconnect", "dns servers",
+        case .vpn: ["networking", "tunnel", "tailscale", "tailnet", "exit node", "shields up", "incoming connections", "magicdns", "mullvad", "headscale", "coordination server", "auth key", "pre-auth key", "wireguard", "disconnect", "dns servers",
                     "route exclusions", "split tunnel", "cidr", "auto recovery", "reconnect", "debug"]
         case .about: ["version", "acknowledgements", "licenses"]
         }
@@ -812,12 +832,26 @@ struct SettingsSearchEntry: Identifiable, Hashable {
                 keywords: ["loupe", "magnifier", "selection"], available: isTouch),
 
             // MARK: Cursor
+            row("cursor-shape", String(localized: "Cursor Shape"), in: .cursor,
+                keywords: ["style", "block", "bar", "underline", "hollow", "corners", "brackets", "i-beam"]),
+            row("cursor-roundness", String(localized: "Cursor Roundness"), in: .cursor,
+                keywords: ["rounded", "corner radius", "pill"]),
+            row("cursor-allow-shape-change", String(localized: "Let Apps Change Cursor Shape"), in: .cursor,
+                keywords: ["lock", "vim", "decscusr"]),
+            row("cursor-inactive", String(localized: "Inactive Cursor"), in: .cursor,
+                keywords: ["unfocused", "split", "hollow", "faded", "hidden"]),
+            row("cursor-line", String(localized: "Cursor Line"), in: .cursor,
+                keywords: ["highlight", "current line", "guide", "row"]),
+            row("cursor-shadow", String(localized: "Cursor Shadow"), in: .cursor,
+                keywords: ["outline", "glow"]),
+            row("cursor-auto-contrast", String(localized: "Keep Cursor Visible"), in: .cursor,
+                keywords: ["smart cursor color", "contrast"]),
             row("cursor-effect", String(localized: "Cursor Effect"), in: .cursor,
                 keywords: ["effect", "trail", "glow"]),
             row("cursor-blinking", String(localized: "Blinking"), in: .cursor,
                 keywords: ["blink", "blink style"]),
-            row("cursor-color", String(localized: "Custom Cursor Color"), in: .cursor,
-                keywords: ["cursor color", "text under cursor"]),
+            row("cursor-color", String(localized: "Cursor Color"), in: .cursor,
+                keywords: ["custom cursor color", "match text", "text under cursor"]),
             row("cursor-opacity", String(localized: "Cursor Opacity"), in: .cursor,
                 keywords: ["opacity"]),
             row("cursor-size", String(localized: "Cursor Size"), in: .cursor,
@@ -907,6 +941,10 @@ struct SettingsSearchEntry: Identifiable, Hashable {
                 keywords: ["scrollback", "scroll", "slide", "dismiss", "keyboard", "toolbar"], available: isTouch),
             row("keyboard-hide-in-full-screen-apps", String(localized: "Hide Keyboard in Full-Screen Apps"), in: .terminal, icon: "rectangle.expand.vertical",
                 keywords: ["swipe", "scroll", "resize", "grid", "keyboard", "vim", "tmux"], available: isTouch),
+            row("keyboard-full-screen-swipe-only-hides", String(localized: "First Swipe Only Hides Keyboard"), in: .terminal, icon: "hand.draw",
+                keywords: ["swipe", "scroll", "full screen", "hide", "keyboard", "vim", "tmux"], available: isTouch),
+            row("keyboard-hide-in-all-terminals", String(localized: "Hide Keyboard in All Terminals"), in: .terminal, icon: "rectangle.on.rectangle",
+                keywords: ["swipe", "scrollback", "full screen", "hide", "keyboard", "tabs", "panes", "global"], available: isTouch),
             row("keyboard-resize-grid-in-scrollback", String(localized: "Resize Grid with Keyboard"), in: .terminal, icon: "arrow.up.and.down.square",
                 keywords: ["scrollback", "rows", "resize", "grid", "keyboard"], available: isTouch),
             row("key-repeat-delay", String(localized: "Delay Until Repeat"), in: .keyRepeat, icon: "timer",
@@ -925,6 +963,8 @@ struct SettingsSearchEntry: Identifiable, Hashable {
                 keywords: ["right click", "right-click", "secondary click", "loupe", "magnifier", "hold", "touch", "no mouse"], available: isTouch),
             row("tab-expose-gesture", String(localized: "Pull Down for Tab Exposé"), in: .terminal, icon: "rectangle.stack",
                 keywords: ["expose", "tab previews", "pull down", "swipe down", "gesture"], available: !isVisionOS),
+            row("equalize-from-divider", String(localized: "Equalize Panes from Divider"), in: .terminal, icon: "rectangle.split.2x2",
+                keywords: ["equalize", "balance", "split", "pane", "divider", "double tap", "double click", "gesture"]),
             row("mouse-capture-default", String(localized: "Let Apps Capture the Mouse"), in: .terminal, icon: "computermouse",
                 keywords: ["mouse", "capture", "mouse reporting", "select text", "tmux", "vim", "touch"], available: !isCatalyst),
             row("two-finger-long-press", String(localized: "Two-Finger Long Press"), in: .terminal, icon: "hand.point.up.left",
@@ -989,6 +1029,20 @@ struct SettingsSearchEntry: Identifiable, Hashable {
             row("toolbar-saved-layouts", String(localized: "Saved Toolbar Layouts"), in: .toolbarKeys,
                 keywords: ["save", "backup", "restore", "copy", "duplicate", "layout"]),
 
+            // MARK: Keyboard Keys (touch)
+            row("touch-keys-flick", String(localized: "Flick Up for Symbols"), in: .touchKeys, icon: "arrow.up",
+                keywords: ["flick", "swipe up", "numbers", "symbols", "terminal keyboard"], available: isTouch),
+            row("touch-keys-hold", String(localized: "Hold for Symbols"), in: .touchKeys, icon: "hand.tap",
+                keywords: ["long press", "hold", "accents", "symbols", "terminal keyboard"], available: isTouch),
+            row("touch-keys-corner-labels", String(localized: "Corner Labels"), in: .touchKeys, icon: "textformat.superscript",
+                keywords: ["hint", "corner", "secondary", "keycap", "terminal keyboard"], available: isTouch),
+
+            row("touch-keys-two-finger", String(localized: "Two-Finger Swipes"), in: .touchKeys, icon: "hand.draw",
+                keywords: ["two finger", "gesture", "swipe", "arrow keys", "trackpad", "cursor", "terminal keyboard"], available: isTouch),
+            row("toolbar-macros", String(localized: "Custom Key Macros"), in: .toolbarKeys,
+                keywords: ["macro", "snippet", "abbreviation", "text shortcut", "text replacement", "delay", "wait",
+                           "repeat", "clipboard", "function key", "f1", "sequence"]),
+
             // MARK: Keyboard Shortcuts
             row("keybinds-ghostty-import", String(localized: "Import Keybinds from Ghostty Config"), in: .keyboardShortcuts, icon: "doc.badge.plus",
                 keywords: ["ghostty config", "keybind", "import", "reload"]),
@@ -1036,6 +1090,10 @@ struct SettingsSearchEntry: Identifiable, Hashable {
                 keywords: ["control mode", "gateway", "attach"]),
             row("mux-auto-hide-gateway-herdr", String(localized: "Auto-hide Gateway"), in: .multiplexerHerdr, icon: "eye.slash",
                 keywords: ["control mode", "gateway", "attach"]),
+            row("mux-herdr-core-machines", String(localized: "Show Other Machines"), in: .multiplexerHerdrCore, icon: "server.rack",
+                keywords: ["machines", "remote", "spaces", "hide"]),
+            row("mux-herdr-core-background", String(localized: "Show Background Terminals"), in: .multiplexerHerdrCore, icon: "square.stack.3d.down.right",
+                keywords: ["agent", "helpers", "hide"]),
             row("mux-auto-hide-rex-server", String(localized: "Auto-hide Server Tab"), in: .multiplexerRex, icon: "eye.slash",
                 keywords: ["server", "status", "gateway"]),
             row("mux-rex-remote-control", String(localized: "Remote Control"), in: .multiplexerRex, icon: "dot.radiowaves.left.and.right",
@@ -1048,12 +1106,14 @@ struct SettingsSearchEntry: Identifiable, Hashable {
             // MARK: Coding Agents
             row("agent-notifications", String(localized: "Agent Notifications"), in: .codingAgents, icon: "bell.and.waves.left.and.right",
                 keywords: ["agent", "notify", "banner", "blocked", "needs input", "done"]),
-            row("agent-badges", String(localized: "Show Attention Badges"), in: .codingAgents, icon: "circlebadge.fill",
-                keywords: ["badge", "attention", "tab"]),
-            row("agent-project-details", String(localized: "Look Up Project Details"), in: .codingAgents, icon: "folder.badge.questionmark",
-                keywords: ["project", "folder", "git", "details"]),
-            row("agent-subscription-usage", String(localized: "Show Subscription Usage"), in: .codingAgents, icon: "gauge.with.needle",
+            row("agent-badges", String(localized: "Status Badges"), in: .codingAgents, icon: "circlebadge.fill",
+                keywords: ["badge", "attention", "dot", "card", "tab"]),
+            row("agent-project-details", String(localized: "Project & Branch"), in: .codingAgents, icon: "folder.badge.questionmark",
+                keywords: ["project", "folder", "git", "branch", "look up", "details"]),
+            row("agent-subscription-usage", String(localized: "Subscription Usage"), in: .codingAgents, icon: "gauge.with.needle",
                 keywords: ["subscription", "usage", "quota", "claude", "gauge"]),
+            row("agent-image-previews", String(localized: "Image Previews"), in: .codingAgents, icon: "photo.on.rectangle",
+                keywords: ["image", "picture", "screenshot", "thumbnail", "gallery", "quick look"]),
             row("agent-include-question", String(localized: "Include the Question"), in: .codingAgents, icon: "text.bubble",
                 keywords: ["notification detail", "question", "agent notifications"]),
 
@@ -1105,14 +1165,17 @@ struct SettingsSearchEntry: Identifiable, Hashable {
             // MARK: SSH Transport
             row("force-ipv4", String(localized: "Force IPv4"), in: .sshTransport, icon: "network",
                 keywords: ["ipv4", "ipv6", "network", "dns"]),
-            row("background-session-keepalive", String(localized: "Keep TCP SSH Alive in Background"), in: .sshTransport, icon: "bolt.horizontal",
+            row("background-session-keepalive", String(localized: "Keep SSH Alive in Background"), in: .sshTransport, icon: "bolt.horizontal",
                 keywords: ["background", "battery", "keepalive", "tcp", "ssh", "tssh", "mosh", "connections"],
                 available: isTouch),
             row("typing-prediction", String(localized: "Typing Prediction"), in: .sshTransport, icon: "text.cursor",
                 keywords: ["latency", "lag", "echo", "local echo", "predict", "slow", "typing", "ssh", "tssh",
-                           "herdr", "herdr-core", "tmux", "control mode"]),
-            row("typing-prediction-cutoff", String(localized: "Typing Prediction Latency Cutoff"), in: .sshTransport, icon: "stopwatch",
-                keywords: ["latency", "lag", "echo", "predict", "threshold", "cutoff", "milliseconds", "round trip"]),
+                           "herdr", "herdr-core", "tmux", "rootplex", "rex", "control mode"]),
+            row("typing-prediction-cutoff", String(localized: "Show Predictions"), in: .sshTransport, icon: "stopwatch",
+                keywords: ["latency", "lag", "echo", "predict", "threshold", "cutoff", "milliseconds", "round trip",
+                           "typing prediction"]),
+            row("typing-prediction-underline", String(localized: "Underline on Slow Connections"), in: .sshTransport, icon: "underline",
+                keywords: ["typing prediction", "predict", "underline", "latency", "lag", "echo", "mosh"]),
             row("connection-health", String(localized: "Connection Health Monitoring"), in: .sshTransport, icon: "heart.text.square",
                 keywords: ["probe", "interval", "health", "keepalive", "ssh"]),
             row("probe-interval", String(localized: "Probe Interval"), in: .sshTransport, icon: "timer",
@@ -1234,6 +1297,10 @@ struct SettingsSearchEntry: Identifiable, Hashable {
                 keywords: ["preview", "live", "hands-free", "commit", "auto insert", "press return"]),
             row("dictation-formatting", String(localized: "Dictation Formatting"), in: .dictation, icon: "textformat",
                 keywords: ["command", "prose", "agent prompt", "spoken symbols", "dash", "slash", "lowercase"]),
+            row("dictation-cleanup-context", String(localized: "Use Recent Terminal Output"), in: .dictationCleanup,
+                icon: "text.alignleft", keywords: ["scrollback", "history", "context", "screen", "privacy", "redact"]),
+            row("dictation-cleanup-reasoning", String(localized: "Cleanup Reasoning"), in: .dictationCleanup, icon: "brain",
+                keywords: ["effort", "thinking", "speed", "model"]),
             row("dictation-agent", String(localized: "Agent Prompts"), in: .dictation, icon: "sparkles",
                 keywords: ["claude code", "codex", "filler words", "camel case", "snake case", "file mention",
                            "slash command", "quick replies", "new line"]),
@@ -1364,6 +1431,8 @@ func settingsSearchDestinationView(for destination: SettingsSearchDestination) -
         AppearanceModeSettingsView()
     case .tabCloseEffects:
         TabCloseEffectSettingsView()
+    case .paneFocusEffects:
+        PaneFocusEffectSettingsView()
     case .backgroundEffect:
         EffectSettingsView()
     case .backgroundEffectSidebar:
@@ -1406,6 +1475,12 @@ func settingsSearchDestinationView(for destination: SettingsSearchDestination) -
         #endif
     case .toolbarKeys:
         KeyboardToolbarSettingsView()
+    case .touchKeys:
+        #if !os(visionOS) && !targetEnvironment(macCatalyst)
+        TouchKeysSettingsView()
+        #else
+        EmptyView()
+        #endif
     case .dictation:
         #if canImport(FluidAudio) && !CHINA_BUILD
         DictationSettingsView()
@@ -1421,6 +1496,12 @@ func settingsSearchDestinationView(for destination: SettingsSearchDestination) -
     case .dictationVocabulary:
         #if canImport(FluidAudio) && !CHINA_BUILD
         DictationVocabularyView()
+        #else
+        EmptyView()
+        #endif
+    case .dictationCleanup:
+        #if canImport(FluidAudio) && !CHINA_BUILD
+        DictationCleanupSettingsView()
         #else
         EmptyView()
         #endif
@@ -1528,6 +1609,8 @@ func settingsSearchDestinationView(for destination: SettingsSearchDestination) -
         MultiplexerDetailSettingsView(page: .zellij)
     case .multiplexerHerdr:
         MultiplexerDetailSettingsView(page: .herdr)
+    case .multiplexerHerdrCore:
+        MultiplexerDetailSettingsView(page: .herdrCore)
     case .multiplexerZmx:
         MultiplexerDetailSettingsView(page: .zmx)
     case .multiplexerRex:

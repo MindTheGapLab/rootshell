@@ -1067,6 +1067,201 @@ final class TerminalTouchKeyboardTests: XCTestCase {
         XCTAssertEqual(Model.Height(rawValue: "compact"), .large, "Persisted names still decode")
     }
 
+    func testGrowingFromAFlickKeyTakesALongerStroke() {
+        let grow = Model.flickGrowTravel(rowHeight: 54)
+        XCTAssertNil(Model.heightSwipe(translation: CGPoint(x: 0, y: -100), duration: 0.1, growTravel: grow))
+        XCTAssertEqual(Model.heightSwipe(translation: CGPoint(x: 0, y: -112), duration: 0.1, growTravel: grow), -1)
+        XCTAssertEqual(Model.heightSwipe(translation: CGPoint(x: 0, y: 80), duration: 0.1, growTravel: grow), 1,
+                       "Shrinking keeps its travel")
+    }
+
+    // MARK: Flicks
+
+    /// A touch in the middle of a letter key, which flicks.
+    private func flickTouch(on letter: String, in g: Model.TypingGeometry, prior: Model.LetterPrior? = nil)
+        -> (touch: Model.TouchSelection, start: CGPoint, index: Int) {
+        let index = g.targets.firstIndex { $0.key.action == .text(letter) }!
+        let frame = g.targets[index].frame
+        let start = CGPoint(x: frame.midX, y: frame.midY)
+        let flick = Model.Flick(key: index, origin: start, began: 1, keyHeight: frame.height)
+        return (Model.TouchSelection(point: start, selected: index, modifiers: 0, prior: prior, flick: flick), start, index)
+    }
+
+    func testQuickUpwardStrokeFlicksInsteadOfSlidingToTheRowAbove() {
+        let g = geometry()
+        for letter in ["q", "a", "g", "z", "m"] {
+            var (touch, start, index) = flickTouch(on: letter, in: g)
+            for step in 1...6 {
+                let point = CGPoint(x: start.x + Double(step), y: start.y - Double(step) * 8)
+                XCTAssertTrue(touch.trackFlick(to: point, at: 1 + Double(step) * 0.016))
+            }
+            XCTAssertTrue(touch.flicked)
+            let end = CGPoint(x: start.x + 6, y: start.y - 48)
+            XCTAssertEqual(touch.finish(at: end, time: 1.1, in: g, dockedPad: false), index, letter)
+            XCTAssertTrue(touch.flicked)
+        }
+    }
+
+    func testFlickDecidedByTheLiftAlone() {
+        let g = geometry()
+        var (touch, start, index) = flickTouch(on: "q", in: g)
+        // Above the keys, over the toolbar.
+        XCTAssertEqual(touch.finish(at: CGPoint(x: start.x, y: start.y - 60), time: 1.08, in: g, dockedPad: false), index)
+        XCTAssertTrue(touch.flicked)
+    }
+
+    func testTapsThatRollStayLetters() {
+        let g = geometry()
+        for (dx, dy) in [(0.0, -14.0), (6, -12), (10, 10), (-12, -4), (0, 17)] {
+            var (touch, start, index) = flickTouch(on: "g", in: g)
+            let end = CGPoint(x: start.x + dx, y: start.y + dy)
+            XCTAssertEqual(touch.finish(at: end, time: 1.05, in: g, dockedPad: false), index)
+            XCTAssertFalse(touch.flicked, "\(dx), \(dy)")
+        }
+    }
+
+    func testSlowSidewaysAndDownwardSlidesStillCorrect() {
+        let g = geometry()
+        func key(_ letter: String) -> Int { g.targets.firstIndex { $0.key.action == .text(letter) }! }
+        func slide(from: String, to: String, time: TimeInterval) -> (Int?, Bool) {
+            var (touch, _, _) = flickTouch(on: from, in: g)
+            let frame = g.targets[key(to)].frame
+            let result = touch.finish(at: CGPoint(x: frame.midX, y: frame.midY), time: time, in: g, dockedPad: false)
+            return (result, touch.flicked)
+        }
+        XCTAssertEqual(slide(from: "a", to: "q", time: 1.5).0, key("q"), "A slow drag up is a correction")
+        XCTAssertFalse(slide(from: "a", to: "q", time: 1.5).1)
+        XCTAssertEqual(slide(from: "a", to: "s", time: 1.05).0, key("s"))
+        XCTAssertEqual(slide(from: "s", to: "z", time: 1.05).0, key("z"))
+    }
+
+    func testTopRowFlicksHoweverLongTheFingerRests() {
+        let g = geometry()
+        let q = g.targets.firstIndex { $0.key.action == .text("q") }!
+        let frame = g.targets[q].frame, start = CGPoint(x: frame.midX, y: frame.midY)
+        let flick = Model.Flick(key: q, origin: start, began: 1, keyHeight: frame.height, slidesUp: false)
+        var touch = Model.TouchSelection(point: start, selected: q, modifiers: 0, flick: flick)
+        XCTAssertEqual(touch.finish(at: CGPoint(x: start.x, y: start.y - 30), time: 1.41, in: g, dockedPad: false), q)
+        XCTAssertTrue(touch.flicked)
+    }
+
+    func testPullingBackTakesTheLetterAndCanFlickAgain() {
+        let g = geometry()
+        var (touch, start, index) = flickTouch(on: "d", in: g)
+        XCTAssertTrue(touch.trackFlick(to: CGPoint(x: start.x, y: start.y - 40), at: 1.1))
+        XCTAssertTrue(touch.flicked)
+        XCTAssertTrue(touch.trackFlick(to: CGPoint(x: start.x, y: start.y - 5), at: 1.6))
+        XCTAssertFalse(touch.flicked)
+        var again = touch
+        XCTAssertEqual(touch.finish(at: CGPoint(x: start.x, y: start.y - 2), time: 1.7, in: g, dockedPad: false), index)
+        XCTAssertFalse(touch.flicked)
+        XCTAssertEqual(again.finish(at: CGPoint(x: start.x, y: start.y - 40), time: 1.9, in: g, dockedPad: false), index)
+        XCTAssertTrue(again.flicked)
+    }
+
+    func testNextFingerTypesAFlickAlreadyMade() {
+        let g = geometry()
+        var (touch, start, index) = flickTouch(on: "f", in: g)
+        XCTAssertTrue(touch.trackFlick(to: CGPoint(x: start.x, y: start.y - 30), at: 1.06))
+        // Rollover commits at the last movement, with no lift.
+        XCTAssertEqual(touch.finish(at: touch.latestPoint, in: g, dockedPad: false), index)
+        XCTAssertTrue(touch.flicked)
+        XCTAssertFalse(touch.trackFlick(to: start, at: 1.2), "A typed touch is over")
+    }
+
+    func testFlickUsesTheTouchedKeyNotThePredictedOne() {
+        let g = geometry()
+        let e = g.targets.firstIndex { $0.key.action == .text("e") }!
+        let frame = g.targets[e].frame
+        let start = CGPoint(x: frame.maxX - 1, y: frame.midY)
+        let flick = Model.Flick(key: e, origin: start, began: 1, keyHeight: frame.height)
+        // Letter Prediction pulled this tap to R.
+        var touch = Model.TouchSelection(point: start, selected: e + 1, modifiers: 0, flick: flick)
+        XCTAssertEqual(touch.target, e + 1)
+        XCTAssertEqual(touch.finish(at: CGPoint(x: start.x, y: start.y - 35), time: 1.1, in: g, dockedPad: false), e)
+    }
+
+    func testCancelledFlickTypesNothing() {
+        let g = geometry()
+        var (touch, start, _) = flickTouch(on: "f", in: g)
+        XCTAssertTrue(touch.trackFlick(to: CGPoint(x: start.x, y: start.y - 30), at: 1.06))
+        XCTAssertNil(touch.finish(at: start, time: 1.1, in: g, dockedPad: false, cancelled: true))
+    }
+
+    func testFlickReachFollowsTheKeyHeight() {
+        XCTAssertEqual(Model.Flick.reach(keyHeight: 60), 24)
+        XCTAssertEqual(Model.Flick.reach(keyHeight: 29), 16)
+        for height in Model.Height.allCases {
+            for (compact, pad) in [(false, false), (true, false), (false, true)] {
+                let row = height.rowHeight(verticallyCompact: compact, pad: pad)
+                XCTAssertGreaterThan(Model.flickGrowTravel(rowHeight: row), Model.Flick.reach(keyHeight: row) * 2)
+            }
+        }
+    }
+
+    func testDefaultSymbolsReachAllOfPrintableASCII() {
+        for layout in [Model.Layout.us, .french, .german, .spanish] {
+            var reached = Set<String>()
+            for letter in layout.letterRows.joined() {
+                guard let symbol = layout.position(of: String(letter))?.defaultCharacter else { continue }
+                reached.insert(symbol)
+                if let shifted = Model.usShifted(symbol) { reached.insert(shifted) }
+            }
+            let symbols = (0x21...0x7e).map { String(UnicodeScalar(UInt8($0))) }.filter { !$0.first!.isLetter }
+            XCTAssertEqual(Set(symbols).subtracting(reached), [], layout.rawValue)
+        }
+    }
+
+    func testAHeldModifierStaysChordedUntilItLifts() {
+        var modifiers = Model.Modifiers()
+        modifiers.begin(.shift)
+        XCTAssertFalse(modifiers.isChorded(.shift))
+        modifiers.consume()
+        XCTAssertTrue(modifiers.isChorded(.shift))
+        modifiers.end(.shift, at: 1)
+        XCTAssertFalse(modifiers.isChorded(.shift))
+    }
+
+    func testEveryTypingKeyHasAPlace() {
+        for layout in Model.Layout.allCases {
+            for page in Model.Page.allCases {
+                let keys = Model.rows(page: page, layout: layout, layoutKey: true).joined()
+                for key in keys {
+                    XCTAssertNotNil(Model.KeyPlace(key, page: page, layout: layout), "\(layout.rawValue) \(key.title)")
+                }
+                // The two page keys of a number or symbol page are one place.
+                let ids = keys.compactMap { Model.KeyPlace($0, page: page, layout: layout) }.filter { $0 != .page }.map(\.id)
+                XCTAssertEqual(Set(ids).count, ids.count, "Two keys on one page share a place: \(layout.rawValue)")
+            }
+        }
+    }
+
+    func testOnlyLettersStartWithASymbolAndHeldKeysKeepTheirHold() {
+        for place in Model.KeyPlace.actions + [.character("$")] { XCTAssertNil(place.defaultCharacter) }
+        XCTAssertEqual(Model.KeyPlace.actions.filter { !$0.takesHold }, [.shift, .delete, .space, .keyboard, .globe])
+        // Stored names: changing one loses what the user put there.
+        XCTAssertEqual(Model.KeyPlace.letter(.init(row: 1, column: 4)).id, "1-4")
+        XCTAssertEqual(Model.LetterPosition(id: "2-10"), Model.LetterPosition(row: 2, column: 10))
+        for other in Model.KeyPlace.actions.map(\.id) + ["character -", "character 1-4"] { XCTAssertNil(Model.LetterPosition(id: other), other) }
+        XCTAssertEqual(Model.KeyPlace.actions.map(\.id), ["shift", "delete", "space", "return", "page", "keyboard", "globe"])
+    }
+
+    func testSymbolsKeepTheirPlacesAcrossLayouts() {
+        for layout in Model.Layout.allCases {
+            for (row, letters) in layout.letterRows.enumerated() {
+                for (column, letter) in letters.enumerated() {
+                    XCTAssertEqual(layout.position(of: String(letter)), Model.LetterPosition(row: row, column: column))
+                }
+            }
+            XCTAssertNil(layout.position(of: " "))
+            XCTAssertEqual(layout.letterRows[0].prefix(10).compactMap { layout.position(of: String($0))?.defaultCharacter }.joined(),
+                           "1234567890", layout.rawValue)
+        }
+        XCTAssertNil(Model.Layout.german.position(of: "ü")?.defaultCharacter)
+        XCTAssertEqual(Model.Layout.french.position(of: "a")?.defaultCharacter, "1")
+        XCTAssertEqual(Model.Layout.ukrainian.position(of: "й")?.defaultCharacter, "1")
+    }
+
     func testBounceFilterOnlyDropsImmediateNearbyDowns() {
         let up = CGPoint(x: 100, y: 100)
         XCTAssertTrue(Model.isTouchBounce(down: CGPoint(x: 105, y: 104), at: 1.03, lastUp: up, at: 1))
@@ -2298,6 +2493,36 @@ final class TerminalTouchKeyboardTests: XCTestCase {
         XCTAssertEqual(Model.dockedMargin(width: 644), 0)
     }
 
+    func testNarrowFrontDisplayRowsMatchTheSystemKeyboard() {
+        // Measured on iOS 27.3: Q starts 16pt in on the 466pt display, letters 43.5pt apart.
+        let margin = Model.FrontWidth.narrow.margin
+        let row = Model.frames(keys: Model.rows(page: .letters)[0], width: 466 - margin * 2, y: 0, height: 54, inset: 2)
+        XCTAssertEqual(row[1].minX - row[0].minX, 43.5, accuracy: 0.001)
+        XCTAssertEqual(row[0].minX + margin, 15.5, accuracy: 0.001)
+        XCTAssertEqual(row[9].maxX + margin, 450.5, accuracy: 0.001)
+        XCTAssertEqual(Model.FrontWidth.full.margin, 0)
+    }
+
+    func testNarrowRowsKeepShiftAndDeleteReachableFromTheDisplayEdge() throws {
+        let margin = Model.FrontWidth.narrow.margin
+        let keys = Model.rows(page: .letters)
+        let frames = keys.enumerated().map { index, row in
+            Model.frames(keys: row, width: 466 - margin * 2, y: Double(index) * 54, height: 54, inset: 2)
+                .map { $0.offsetBy(dx: margin, dy: 0) }
+        }
+        let geometry = Model.typingGeometry(
+            keys: keys, frames: Model.extendingOuterActions(keys: keys, frames: frames, by: margin),
+            minX: 0, width: 466, overhang: 0, touchCorrection: true)
+        func key(x: Double, row: Double) throws -> Model.Key {
+            geometry.targets[try XCTUnwrap(geometry.hit(at: CGPoint(x: x, y: row * 54 + 27)))].key
+        }
+        XCTAssertEqual(try key(x: 3, row: 2), keys[2].first)
+        XCTAssertEqual(try key(x: 463, row: 2), keys[2].last)
+        XCTAssertEqual(try key(x: 3, row: 0).title, "q")
+        XCTAssertEqual(try key(x: 463, row: 0).title, "p")
+        XCTAssertEqual(Model.extendingOuterActions(keys: keys, frames: frames, by: 0), frames)
+    }
+
     func testPreviewIsWiderThanItsKeyOnEveryDisplay() {
         // Portrait phone keys keep the original preview.
         XCTAssertEqual(Model.previewSize(key: CGSize(width: 39.8, height: 54)), Model.phonePreviewSize)
@@ -2831,5 +3056,62 @@ final class TerminalTouchKeyboardTests: XCTestCase {
     private func context(_ document: TerminalCorrectionContext) -> Model.SuggestionContext? {
         Model.SuggestionContext(document: document.document, eligibleCount: document.eligibleUTF16Count,
                                 generation: document.generation, documentGeneration: document.documentGeneration)
+    }
+
+    // MARK: Two-finger swipes
+
+    private func swipe(_ first: CGVector, _ second: CGVector) -> Model.TwoFingerSwipe {
+        let origins = [CGPoint(x: 100, y: 100), CGPoint(x: 160, y: 110)]
+        var swipe = Model.TwoFingerSwipe(first: origins[0], second: origins[1], began: 0)
+        for (finger, travel) in [first, second].enumerated() {
+            swipe.move(finger: finger, to: CGPoint(x: origins[finger].x + travel.dx, y: origins[finger].y + travel.dy))
+        }
+        return swipe
+    }
+
+    func testTwoFingersMovingAlikeSwipe() {
+        XCTAssertEqual(swipe(CGVector(dx: -20, dy: 2), CGVector(dx: -18, dy: -3)).direction, .left)
+        XCTAssertEqual(swipe(CGVector(dx: 24, dy: 6), CGVector(dx: 14, dy: 0)).direction, .right)
+        XCTAssertEqual(swipe(CGVector(dx: 4, dy: -22), CGVector(dx: -2, dy: -18)).direction, .up)
+        XCTAssertEqual(swipe(CGVector(dx: 0, dy: 18), CGVector(dx: 0, dy: 18)).direction, .down)
+    }
+
+    func testTypingAndPinchingAreNotTwoFingerSwipes() {
+        // Finger roll on two keys, one thumb flicking while the other rests, a pinch, and a twist.
+        XCTAssertNil(swipe(CGVector(dx: 6, dy: 5), CGVector(dx: 7, dy: 4)).direction)
+        XCTAssertNil(swipe(CGVector(dx: 8, dy: 0), CGVector(dx: 0, dy: 0)).direction)
+        XCTAssertNil(swipe(CGVector(dx: 0, dy: -60), CGVector(dx: 1, dy: -2)).direction)
+        XCTAssertNil(swipe(CGVector(dx: 30, dy: 0), CGVector(dx: -30, dy: 0)).direction)
+        XCTAssertNil(swipe(CGVector(dx: 30, dy: 0), CGVector(dx: 0, dy: 30)).direction)
+    }
+
+    func testTwoFingerRowsDoNotAccelerate() {
+        func rows(travel: CGFloat, over duration: TimeInterval) -> Int {
+            var drag = Model.CursorDrag(at: .zero, time: 0, speedScale: 1,
+                                        rowHeight: Model.TwoFingerSwipe.rowHeight, acceleratesRows: false)
+            return (1...10).reduce(0) { total, step in
+                let share = Double(step) / 10
+                return total + (drag.move(to: CGPoint(x: 0, y: -travel * share), at: duration * share)?.count ?? 0)
+            }
+        }
+        XCTAssertEqual(rows(travel: 84, over: 0.05), 3)
+        XCTAssertEqual(rows(travel: 84, over: 2), 3)
+    }
+
+    func testTwoFingerArrowsRoundTrip() {
+        for direction in Model.TwoFingerSwipe.Direction.allCases {
+            XCTAssertEqual(Model.TwoFingerSwipe.Direction(arrow: direction.arrow), direction)
+        }
+        XCTAssertNil(Model.TwoFingerSwipe.Direction(arrow: "x"))
+    }
+
+    func testAbbreviationContextCoversExactlyTheAbbreviation() {
+        let context = Model.SuggestionContext(document: "sudo ;up", abbreviation: ";up", eligibleCount: 8,
+                                              generation: 1, documentGeneration: 1)
+        XCTAssertEqual(context?.word, ";up")
+        XCTAssertEqual(context?.range, NSRange(location: 5, length: 3))
+        // Text typed before the context began cannot be erased.
+        XCTAssertNil(Model.SuggestionContext(document: "sudo ;up", abbreviation: ";up", eligibleCount: 2,
+                                             generation: 1, documentGeneration: 1))
     }
 }

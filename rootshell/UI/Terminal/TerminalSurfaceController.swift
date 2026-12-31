@@ -20,6 +20,7 @@ protocol TerminalSurfaceHost: AnyObject {
     var surfaceContainingTabID: UUID? { get }
     var surfaceTerminalDebugID: String { get }
     var surfaceConnectionConfig: ConnectionConfig { get }
+    var surfaceAllowsImageFiles: Bool { get }
     var surfaceTmuxPaneBinding: Ghostty.TerminalView.TmuxPaneBinding? { get }
     var surfaceIsTmuxPane: Bool { get }
     var surfaceRequiresHerdrFirstFrameGeometry: Bool { get }
@@ -97,7 +98,18 @@ final class TerminalSurfaceController: NSObject {
     }
 
     var sizeUpdatesSuppressed: Bool {
-        suppressSizeUpdates || Ghostty.isAppBackgroundedAtomic
+        suppressSizeUpdates || Ghostty.isAppBackgroundedAtomic || isInBackgroundScene
+    }
+
+    /// The system can lay a covered window out at other sizes, such as for app
+    /// switcher snapshots, while another window keeps the app active. A
+    /// Catalyst scene can report the background with its window on screen.
+    private var isInBackgroundScene: Bool {
+        #if targetEnvironment(macCatalyst)
+        false
+        #else
+        host.surfaceView.window?.windowScene?.activationState == .background
+        #endif
     }
 
     func setSizeUpdatesSuppressed(_ suppressed: Bool) {
@@ -145,6 +157,15 @@ final class TerminalSurfaceController: NSObject {
         guard sizesSessionFromPtyResizeAction, let surfaceSize, let appliedGrid,
               appliedGrid.rows == surfaceSize.rows, appliedGrid.cols == surfaceSize.columns
         else { return false }
+        return surfaceSize.width_px == UInt32(size.width * scale)
+            && surfaceSize.height_px == UInt32(size.height * scale)
+    }
+
+    /// The surface is at the view's size with no resize on its way, so its
+    /// grid can be reported now.
+    func isSettled(at size: CGSize, scale: CGFloat) -> Bool {
+        if sizesSessionFromPtyResizeAction { return surfaceHasAppliedFramebuffer(for: size, scale: scale) }
+        guard let surfaceSize else { return false }
         return surfaceSize.width_px == UInt32(size.width * scale)
             && surfaceSize.height_px == UInt32(size.height * scale)
     }
@@ -383,6 +404,7 @@ final class TerminalSurfaceController: NSObject {
         Ghostty.logger.info("Platform check: isMacCatalyst=\(PlatformDetection.isMacCatalyst), hasSSH=\(hasSSH)")
 
         surfaceCfg.use_external_io = true
+        surfaceCfg.allow_image_files = host.surfaceAllowsImageFiles
         logSurfaceConfiguration()
 
         let scaleFactor = host.surfaceView.contentScaleFactor
@@ -1014,6 +1036,7 @@ extension Ghostty.TerminalView: TerminalSurfaceHost {
     var surfaceContainingTabID: UUID? { containingTabID }
     var surfaceTerminalDebugID: String { String(uuid.uuidString.prefix(8)) }
     var surfaceConnectionConfig: ConnectionConfig { connectionConfig }
+    var surfaceAllowsImageFiles: Bool { allowsImageFiles }
     var surfaceTmuxPaneBinding: TmuxPaneBinding? { tmuxPaneBinding }
     var surfaceIsTmuxPane: Bool { isTmuxPane }
     var surfaceRequiresHerdrFirstFrameGeometry: Bool { isHerdrPane && !usesHerdrFallbackScrolling }
@@ -1066,6 +1089,8 @@ extension Ghostty.TerminalView: TerminalSurfaceHost {
         self.typingPredictionSurface = nil
         self.typingPredictionCutoff = nil
         self.typingPredictionUnderline = nil
+        self.appliedImageFileAccess = nil
+        refreshImageFileAccess()
         if let surface {
             // New surfaces start capturing; carry the pane's override over.
             if mouseCaptureOverrideActive {

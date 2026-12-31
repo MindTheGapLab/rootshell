@@ -44,6 +44,7 @@ final class BedrockProvider: AIProvider {
     private var currentTask: Task<Void, Never>?
 
     var selectedModelID: String
+    var reasoningEffort: AIReasoningEffort?
 
     var isConfigured: Bool {
         // Linked AWS account must still exist and must be AWS-typed; the
@@ -92,7 +93,7 @@ final class BedrockProvider: AIProvider {
 
         try Self.checkHTTPResponse(httpResponse, data: data, modelID: selectedModelID)
 
-        let anthropicResponse = try JSONDecoder().decode(AnthropicResponse.self, from: data)
+        let anthropicResponse = try JSONDecoder().boundedDecode(AnthropicResponse.self, from: data)
         return AnthropicMessageHelpers.parseResponse(anthropicResponse)
     }
 
@@ -281,7 +282,10 @@ final class BedrockProvider: AIProvider {
         let updatesPrefixes = ["claude-fable-5", "claude-opus-5-6", "claude-sonnet-5-6"]
         let thinkingConfig: AnthropicThinkingConfig?
         let beta: [String]?
-        if !supportsThinking {
+        if reasoningEffort == .off {
+            thinkingConfig = .disabled
+            beta = nil
+        } else if !supportsThinking {
             thinkingConfig = nil
             beta = nil
         } else if updatesPrefixes.contains(where: { familyID.hasPrefix($0) }) {
@@ -303,7 +307,7 @@ final class BedrockProvider: AIProvider {
             maxTokens: maxTokens,
             tools: anthropicTools.isEmpty ? nil : anthropicTools,
             thinking: thinkingConfig,
-            outputConfig: AnthropicProvider.outputConfig(for: familyID)
+            outputConfig: AnthropicProvider.outputConfig(reasoningEffort) ?? AnthropicProvider.outputConfig(for: familyID)
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
@@ -329,7 +333,7 @@ final class BedrockProvider: AIProvider {
     /// direct provider produces so the chat UI surfaces consistent guidance.
     private nonisolated static func checkHTTPResponse(_ response: HTTPURLResponse, data: Data, modelID: String) throws {
         guard response.statusCode < 400 else {
-            if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let json = try? JSONSerialization.boundedObject(with: data) as? [String: Any] {
                 let typeRaw = (json["__type"] as? String) ?? (json["code"] as? String) ?? ""
                 let exceptionType = typeRaw.split(separator: "#").last.map(String.init) ?? typeRaw
                 let message = (json["message"] as? String) ?? (json["Message"] as? String) ?? "Bedrock error"

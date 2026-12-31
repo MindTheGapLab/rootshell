@@ -878,6 +878,7 @@ nonisolated final class CrocClient: @unchecked Sendable {
 
         // Validate files
         try CrocReceiver.validateFileInfo(filesToTransfer)
+        try CrocReceiver.validateFileInfo(emptyFoldersToTransfer)
 
         // Display and prompt for acceptance
         let totalSize = filesToTransfer.reduce(0) { $0 + $1.size }
@@ -914,10 +915,9 @@ nonisolated final class CrocClient: @unchecked Sendable {
             guard !cancelled else { throw CrocError.transferCancelled }
             let file = filesToTransfer[fileIndex]
 
+            let destPath = try CrocReceiver.destination(for: file, in: outDir)
+
             if file.size == 0 || !file.symlink.isEmpty {
-                let destPath = (outDir as NSString).appendingPathComponent(
-                    file.folderRemote.isEmpty ? file.name : (file.folderRemote as NSString).appendingPathComponent(file.name)
-                )
                 if !file.symlink.isEmpty {
                     try? FileManager.default.createSymbolicLink(atPath: destPath, withDestinationPath: file.symlink)
                 } else {
@@ -926,10 +926,6 @@ nonisolated final class CrocClient: @unchecked Sendable {
                 fileIndex += 1
                 continue
             }
-
-            let destPath = (outDir as NSString).appendingPathComponent(
-                file.folderRemote.isEmpty ? file.name : (file.folderRemote as NSString).appendingPathComponent(file.name)
-            )
 
             // Check if file already exists with matching hash (skip/resume).
             // Matches Go's updateIfRecipientHasFileInfo logic.
@@ -966,7 +962,9 @@ nonisolated final class CrocClient: @unchecked Sendable {
                 }
             }
 
-            try CrocReceiver.prepareFile(at: destPath, size: file.size, mode: file.mode)
+            // Owner access until the transfer is done, or a read-only file could not be opened below.
+            let isNewFile = !FileManager.default.fileExists(atPath: destPath)
+            try CrocReceiver.prepareFile(at: destPath, size: file.size, mode: file.mode | 0o600)
 
             // Calculate missing chunks for resume support
             let chunkRanges = CrocReceiver.missingChunks(at: destPath, fileSize: file.size, chunkSize: CrocConstants.chunkSize)
@@ -974,8 +972,13 @@ nonisolated final class CrocClient: @unchecked Sendable {
 
             // Open file and set up state for long-lived data tasks.
             // Lock protects against concurrent data task access.
-            let handle = FileHandle(forWritingAtPath: destPath)
-            try handle?.truncate(atOffset: UInt64(file.size))
+            let handle: FileHandle
+            do {
+                handle = try FileHandle(forWritingTo: URL(fileURLWithPath: destPath))
+            } catch {
+                throw CrocError.transferFailed(error.localizedDescription)
+            }
+            try handle.truncate(atOffset: UInt64(file.size))
             receiverLock.withLock {
                 currentFile = handle
                 currentFileIsClosed = false
@@ -1052,12 +1055,17 @@ nonisolated final class CrocClient: @unchecked Sendable {
                 }
             }
 
+            // Like Go, only a file we created takes the sender's mode.
+            if isNewFile {
+                try? FileManager.default.setAttributes([.posixPermissions: file.mode & 0o777], ofItemAtPath: destPath)
+            }
+
             fileIndex += 1
         }
 
         // Create empty folders
         for folder in emptyFoldersToTransfer {
-            let folderPath = (outDir as NSString).appendingPathComponent(folder.folderRemote)
+            let folderPath = try CrocReceiver.destination(for: folder, in: outDir)
             try? FileManager.default.createDirectory(atPath: folderPath, withIntermediateDirectories: true)
         }
 

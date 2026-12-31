@@ -3,6 +3,144 @@
 All notable changes to the rootshell app for iPhone, iPad, Vision Pro, and Mac, newest first.
 Versions are listed as `release-build`, matching the version shown in Settings, About.
 
+## 1.0.22-204 - December 30, 2026
+
+### Terminal Keyboard on iPhone and iPad
+
+- **Flick up** on a letter or hold it to type the symbol in its corner. With Shift, you can type every ASCII symbol.
+- Slide **two fingers** across the keys to send arrow keys.
+- In Settings > Terminal > Terminal Keyboard > **Keyboard Keys**, assign a character, toolbar key, or custom key to almost any key. You can also choose an action for each two-finger swipe direction.
+- Enlarging the keyboard from a letter now takes a longer swipe up.
+- **Flat** and **Sculpted** keys are easier to see on light themes.
+- On **iPhone Duo**, the new **Narrow** option for Front Display Width matches Apple’s key positions.
+
+### Hiding the Keyboard
+
+- Swiping the keyboard away now hides it across the whole window. Tapping another pane to switch focus keeps it hidden. Tap the focused terminal to bring it back.
+- The swipe that hides the keyboard no longer scrolls full-screen apps.
+- To restore either previous behavior, turn off **Hide Keyboard in All Terminals** or **First Swipe Only Hides Keyboard** in Settings > Terminal.
+
+### Macros
+
+- **Custom keys and swipe sequences** can wait, repeat a step, press function keys, paste from the clipboard, insert the date or time, ask for a value, and run another custom key.
+- Give a custom key an **abbreviation**. When you type it on the Terminal Keyboard, the key appears above the letters.
+
+### Dictation
+
+- **AI Cleanup** uses a model you choose to correct misheard words, punctuation, and false starts. At a shell prompt, describe what you want to do and it suggests a command. You always see edited commands before they run.
+- AI Cleanup is **off by default**. Turn it on in Settings > Terminal > Dictation. It sends your AI provider only the text of your dictation, never the audio.
+- Each tab keeps its own **unsent text**.
+
+### Tabs and Windows on iPad and Mac
+
+- **Rex, rootplex, tmux, herdr, and herdr-core** tabs can open in any window and return to the same place after a detach or restart. Stock herdr tabs stay together in one window.
+- Choose **Reset Tab Layout** in the server’s menu to restore the server’s tab order.
+- Switching windows in dark mode on **iPad** no longer causes a bright flash.
+
+### Appearance
+
+- Eleven new **Pane Focus Effects**, including Jelly and Smoke, show which pane gained focus. They’re off by default. Turn them on in Settings > Appearance.
+- The **Aurora** background has new folding curtains, looks cleaner on light themes, and uses less GPU power.
+
+### Clipboard
+
+- Local and remote programs now need permission to **read your clipboard** with OSC 52. Allow access once or always for a host. Reset approvals in Settings > General > Clipboard Manager. Thanks to @schwartz1375.
+
+### Screen Sharing
+
+- **Standard mode** pauses video in hidden tabs. The desktop appears as soon as you unlock the Mac. Thanks to @o-borovets.
+- The session ends if someone tampers with the stream’s **encryption key**. Thanks to @MachScout.
+- A faulty server can no longer exhaust memory by sending a huge screen update.
+- Closed sessions no longer appear connected. Thanks to @Kh05ifr4nD.
+
+### Settings and herdr-core
+
+- **Coding Agents** in Settings > Terminal and **SSH Transport** in Settings > Connections have new layouts with live previews.
+- **herdr-core** has its own page in Settings > Connections > Multiplexers. Background terminals are now hidden by default. You can also hide other machines. Thanks to @appaquet.
+
+### Security
+
+- With **agent forwarding**, turning off **Forward All Keys** without selecting a key no longer exposes every key.
+- A **croc** sender can no longer write files outside the destination folder.
+- **Font and theme names** can no longer inject settings such as key bindings. Thanks to @schwartz1375.
+
+### Other Fixes
+
+- On Mac, **Korean 3-Set** typing no longer drops or misplaces consonants. Reported by @GuruJung.
+- On **macOS 27**, rootshell does less work to set up menus at launch. Thanks to @jvanderen1.
+- In the **iOS Local Shell**, `clear` now works in scripts and in commands like `clear && ls`.
+- Fixed a crash when the **Solar** or **Jellyfish** background changes size.
+- Fixed a rare crash when a **tmux control mode** session ends.
+- Empty headings in **AI replies** no longer freeze the app.
+- **croc** can now receive read-only and setuid files.
+- Fixed crashes caused by malformed data from servers, Git repositories, SSH certificates, and other sources.
+
+## 1.0.22-203 - December 28, 2026
+
+### Image Previews for Coding Agents
+
+- When **Claude Code, Codex, pi, Oh My Pi, or Antigravity** views or creates an image, a thumbnail appears in the corner of its pane. Tap it, press **Cmd-Y**, or use the **Images** toolbar key to browse the session’s images, even after the files are deleted.
+- Previews work over SSH, tssh, Mosh, tmux, Rex, and Rootplex, and in local Mac panes.
+- Previews are **off by default**. Turn on **Show Image Previews** in Settings > Terminal > Coding Agents.
+
+### Cursor
+
+- In Settings > Appearance > Cursor, **Corners** draws brackets around the character and **I-Beam** draws a bar with serifs. **Roundness** softens any shape, up to a full pill.
+- Turn off **Let Apps Change Shape** to keep your chosen cursor shape in Vim and other apps.
+- **Inactive Cursor** sets how the cursor looks in unfocused panes. Choose Hollow, Faded, Underline, or Hidden.
+- **Cursor Line** tints the current row except in full-screen apps. **Shadow** helps the cursor stand out on busy backgrounds.
+- **Match Text** gives the cursor the color of the text under it. **Keep Cursor Visible** switches to the text color only where the cursor would blend in.
+
+### Panes and Tabs
+
+- **Inactive split panes** are now dimmed by default. To turn off **Dim Inactive Panes**, go to Settings > Appearance > Window > Panes & Padding.
+- The new **Equalize Panes** toolbar key is in the drawer by default. To prevent accidental double-taps from resizing panes, turn off **Equalize Panes from Divider** in Settings > Terminal.
+- **Tab swipes** from a split pane no longer end abruptly.
+
+### Touch and Keyboard
+
+- **Custom keys and swipes** that use Command now run app shortcuts. You can choose from over 500 icons for custom keys.
+- After you swipe the keyboard away, **pinch zoom** and the **trackpad cursor** work in the space it leaves behind.
+
+### herdr-core
+
+- The sidebar and gateway group terminals by the **spaces and tabs** in the Herdr app. You can start a terminal in a space and kill a terminal from its tab menu. Thanks to @appaquet.
+
+### Connections and Passwords
+
+- **Edit & Retry** can save changes to the original SSH profile. Thanks to @jvanderen1.
+- **Credential requests** no longer open a blank sheet. You can save a password for a prompt on this device and send it with Face ID, Touch ID, or your passcode. Thanks to @unphased.
+- The **password prompt** for restored SSH sessions now accepts typing.
+
+### YubiKey
+
+- Deleting a **PIV key** now requires firmware 5.7 or later. After deletion, rootshell checks that the private key is gone.
+- Keys with an **unknown PIN policy** ask for the PIN every time.
+
+### iOS Local Shell
+
+- Updated to **Vim 9.2.1617** and **Neovim 0.13.1-dev**. Opening a file could previously run commands hidden in the file or in its folder’s name.
+- **Vim** fixes CVE-2026-160589 through CVE-2026-160593 and CVE-2026-160641.
+- **Neovim** fixes CVE-2026-154491, CVE-2026-155329, CVE-2026-155333, CVE-2026-155335 through CVE-2026-155337, CVE-2026-160589, CVE-2026-160592, and CVE-2026-160593.
+- Crafted file names can no longer insert commands through **Tab completion**. Control characters in **Wi-Fi names** no longer reach the terminal. Thanks to @schwartz1375.
+- Crafted **Git repositories** can no longer inject commands into scripts or make Git delete files outside the repository. Deeply nested tags no longer crash `git show`.
+- **libarchive 3.8.12** fixes a RAR bug that could leak memory contents into extracted files. Using archive tools in several tabs no longer causes a crash.
+- `scp` now skips dotfiles when you use `*`, like OpenSSH.
+
+### Security
+
+- In **tmux**, crafted folder names can no longer run commands when you use **Open in Folder**. Thanks to @schwartz1375.
+- If a host certificate lists no host names, the **VPN** now checks its key against the pinned host key. A trusted certificate authority’s signature alone is no longer enough. Thanks to @schwartz1375.
+- Control characters in **reconnect messages** no longer reach the terminal. Thanks to @schwartz1375.
+- In the **direct download** version for Mac, the SSH agent now blocks a way for servers to bypass host restrictions on keys. It rejects `ssh-add -h` instead of silently ignoring the restriction.
+- **SSHFP records** now work with post-quantum host keys. Conflicting records are no longer trusted.
+
+### Other Changes
+
+- When a move on the same **SFTP server** replaces an item, rootshell keeps the old item until the new one is in place.
+- **Button labels** are easier to read on pale themes.
+- **P-384 security keys** now show up with agent forwarding over tssh.
+
 ## 1.0.22-202 - December 26, 2026
 
 ### Reconnecting

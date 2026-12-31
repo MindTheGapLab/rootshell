@@ -500,6 +500,15 @@ extension Ghostty {
             }
             #endif
             registerCommandFunction("rex") { argc, argv in rex_main(argc, argv) }
+            #if !CHINA_BUILD
+            if let path = Bundle.main.path(forResource: "tailscaleCommandDictionary", ofType: "plist") {
+                if let error = addCommandList(path) {
+                    logger.error("Failed to load tailscaleCommandDictionary: \(error.localizedDescription)")
+                } else {
+                    registerCommandFunction("tailscale") { argc, argv in tailscale_main(argc, argv) }
+                }
+            }
+            #endif
 
             // Setup joe text editor (debug builds only - GPL licensed, excluded from distribution)
             #if DEBUG
@@ -661,6 +670,15 @@ extension Ghostty {
             }
         }
 
+        /// True while `ghostty_app_tick` runs. Ghostty delivers programs'
+        /// clipboard reads from the tick, and starts user pastes outside it.
+        /// Main thread only.
+        nonisolated(unsafe) private static var isTicking = false
+
+        /// The pane that last received a kitty paste event, and when.
+        private nonisolated static let lastPasteEvent =
+            OSAllocatedUnfairLock<(pane: ObjectIdentifier, time: TimeInterval)?>(initialState: nil)
+
         func appTick() {
             #if targetEnvironment(macCatalyst)
             guard let app = self.app else { return }
@@ -674,7 +692,9 @@ extension Ghostty {
             #endif
             let signpost = TmuxPipelineSignposts.begin("app.tick")
             defer { TmuxPipelineSignposts.end("app.tick", signpost) }
+            Self.isTicking = true
             ghostty_app_tick(app)
+            Self.isTicking = false
             if !Ghostty.isAppBackgroundedAtomic { applyHeldScrollbars() }
         }
 
@@ -3301,30 +3321,88 @@ extension Ghostty {
                 return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED
             }
 
-            // iOS has one pasteboard, so every location reads the general one.
-            // Only the requested representations are read.
-            let pasteboard = UIPasteboard.general
-            var contents: [(mime: String, data: Data)] = []
             var seen = Set<String>()
-            for i in 0..<mimesLen {
-                let mime = String(cString: mimes[i])
-                guard seen.insert(mime).inserted,
-                      let data = pasteboard.ghosttyData(forMime: mime) else { continue }
-                contents.append((mime, data))
+            let requested = (0..<mimesLen).map { String(cString: mimes[$0]) }.filter { seen.insert($0).inserted }
+
+            let pane = ObjectIdentifier(terminalView)
+            let now = ProcessInfo.processInfo.systemUptime
+            let duringTick = Thread.isMainThread && isTicking
+            if !duringTick && requested.isEmpty && list {
+                lastPasteEvent.withLock { $0 = (pane, now) }
             }
-            let available = list ? pasteboard.ghosttyAvailableMimes() : []
+            let sincePasteEvent = lastPasteEvent.withLock { $0?.pane == pane ? $0.map { now - $0.time } : nil }
 
-            // Unavailable lets performable paste bindings pass through to the terminal.
-            if contents.isEmpty && !list { return GHOSTTY_CLIPBOARD_READ_UNAVAILABLE }
+            if ClipboardReadPolicy.asksBeforeReading(
+                duringTick: duringTick, requestsContents: !requested.isEmpty, sincePasteEvent: sincePasteEvent) {
+                // Reading another app's contents can itself raise the iOS paste
+                // prompt, so ask first and read once the user has agreed. The
+                // request stays open until ClipboardReadConsent answers it.
+                let pasteboard = UIPasteboard.general
+                guard list || requested.contains(where: pasteboard.mayHaveGhosttyData) else {
+                    return GHOSTTY_CLIPBOARD_READ_UNAVAILABLE
+                }
+                let read = PendingClipboardRead(
+                    surface: surface, state: state,
+                    payload: .unread(mimes: requested, list: list),
+                    view: WeakTerminalViewBox(terminalView))
+                Task { @MainActor in ClipboardReadConsent.shared.handle(read) }
+                return GHOSTTY_CLIPBOARD_READ_STARTED
+            }
 
-            // Completing the request triggers Ghostty's paste encoding
-            // (bracketed paste, newline conversion, etc.)
-            completeClipboardRequest(surface, contents: contents, available: available, state: state)
+            switch readPasteboard(mimes: requested, list: list) {
+            case .unavailable:
+                // Only genuinely missing data may pass a performable binding through.
+                return GHOSTTY_CLIPBOARD_READ_UNAVAILABLE
+            case .rejectedPath:
+                ghostty_surface_deny_clipboard_request(surface, state)
+                if !duringTick { terminalView.rejectShellInsertion() }
+            case .available(let contents, let available):
+                completeClipboardRequest(surface, contents: contents, available: available, state: state)
+            }
             return GHOSTTY_CLIPBOARD_READ_STARTED
             #else
             return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED
             #endif
         }
+
+        #if os(iOS) || os(visionOS)
+        enum PasteboardRead {
+            case unavailable
+            case rejectedPath
+            case available(contents: [(mime: String, data: Data)], types: [String])
+
+            /// The clipboard can change while consent is pending. Once approved,
+            /// missing data means a successful empty reply. Only rejection denies it.
+            var approvedReply: (contents: [(mime: String, data: Data)], types: [String])? {
+                switch self {
+                case .unavailable: ([], [])
+                case .rejectedPath: nil
+                case .available(let contents, let types): (contents, types)
+                }
+            }
+        }
+
+        /// Only read requested representations. A rejected text representation
+        /// does not prevent serving a separately requested URI list.
+        static func readPasteboard(
+            _ pasteboard: UIPasteboard = .general, mimes: [String], list: Bool
+        ) -> PasteboardRead {
+            var rejected: Set<String> = []
+            var contents: [(mime: String, data: Data)] = []
+            for mime in mimes {
+                do {
+                    if let data = try pasteboard.ghosttyData(forMime: mime) {
+                        contents.append((mime, data))
+                    }
+                } catch {
+                    rejected.insert(mime)
+                }
+            }
+            if contents.isEmpty && !list { return rejected.isEmpty ? .unavailable : .rejectedPath }
+            let types = list ? pasteboard.ghosttyAvailableMimes().filter { !rejected.contains($0) } : []
+            return .available(contents: contents, types: types)
+        }
+        #endif
 
         private static func confirmReadClipboard(
             _ userdata: UnsafeMutableRawPointer?,
@@ -3333,32 +3411,51 @@ extension Ghostty {
             request: ghostty_clipboard_request_e
         ) {
             #if os(iOS) || os(visionOS)
-            // Ghostty detected potentially unsafe paste (e.g., multi-line content)
-            // and is asking for confirmation. rootshell sets clipboard-read and
-            // clipboard-write to allow, so only pastes reach here; the user's
-            // intent is clear, so auto-confirm with exactly the borrowed contents.
             guard let userdata = userdata,
                   let terminalView = Self.terminalView(fromSurfaceUserdata: userdata),
                   let surface = terminalView.surface else { return }
             let c = confirm.pointee
-            var complete = ghostty_clipboard_complete_s(
-                contents: c.contents,
-                contents_len: c.contents_len,
-                available: c.available,
-                available_len: c.available_len,
-                confirmed: true,
-                remember: false)
-            ghostty_surface_complete_clipboard_request(surface, &complete, state)
+            switch ClipboardReadRequestKind(request) {
+            case .paste:
+                // Ghostty flagged a user paste as potentially unsafe (e.g.
+                // multi-line). The user's intent is clear, so auto-confirm with
+                // exactly the borrowed contents.
+                var complete = ghostty_clipboard_complete_s(
+                    contents: c.contents,
+                    contents_len: c.contents_len,
+                    available: c.available,
+                    available_len: c.available_len,
+                    confirmed: true,
+                    remember: false)
+                ghostty_surface_complete_clipboard_request(surface, &complete, state)
+            case .programRead:
+                // A program's read that readClipboard did not hold back, such as
+                // one after a kitty paste event that the paste did not authorize.
+                // The contents are borrowed for this call only, so copy them; the
+                // request stays open until ClipboardReadConsent completes or denies it.
+                let read = PendingClipboardRead(
+                    surface: surface,
+                    state: state,
+                    payload: .read(
+                        contents: Self.copyClipboardContents(c.contents, count: c.contents_len),
+                        available: Self.copyCStrings(c.available, count: c.available_len)),
+                    view: WeakTerminalViewBox(terminalView))
+                Task { @MainActor in ClipboardReadConsent.shared.handle(read) }
+            case .other:
+                ghostty_surface_deny_clipboard_request(surface, state)
+            }
             #endif
         }
 
         #if os(iOS) || os(visionOS)
         /// Complete a clipboard read, copying everything into C memory for the call.
-        private static func completeClipboardRequest(
+        /// `confirmed` answers a confirmation request (`confirmReadClipboard`).
+        static func completeClipboardRequest(
             _ surface: ghostty_surface_t,
             contents: [(mime: String, data: Data)],
             available: [String],
-            state: UnsafeMutableRawPointer
+            state: UnsafeMutableRawPointer,
+            confirmed: Bool = false
         ) {
             var cStrings: [UnsafeMutablePointer<CChar>] = []
             var cDatas: [UnsafeMutableRawPointer] = []
@@ -3400,7 +3497,7 @@ extension Ghostty {
                         contents_len: contentsBuf.count,
                         available: availableBuf.baseAddress,
                         available_len: availableBuf.count,
-                        confirmed: false,
+                        confirmed: confirmed,
                         remember: false)
                     ghostty_surface_complete_clipboard_request(surface, &complete, state)
                 }

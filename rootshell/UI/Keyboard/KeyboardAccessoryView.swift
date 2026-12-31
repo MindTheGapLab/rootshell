@@ -106,6 +106,12 @@ class KeyboardAccessoryView: UIInputView {
         }
     }
 
+    var onEqualizePanesRequested: (() -> Void)? {
+        didSet {
+            toolbarView.onEqualizePanesRequested = onEqualizePanesRequested
+        }
+    }
+
     /// Callback when new connection button is tapped
     var onNewConnectionRequested: (() -> Void)? {
         didSet {
@@ -199,6 +205,13 @@ class KeyboardAccessoryView: UIInputView {
     var onGitDiffRequested: (() -> Void)? {
         didSet {
             toolbarView.onGitDiffRequested = onGitDiffRequested
+        }
+    }
+
+    /// Callback when the image gallery button is tapped
+    var onImageGalleryRequested: (() -> Void)? {
+        didSet {
+            toolbarView.onImageGalleryRequested = onImageGalleryRequested
         }
     }
 

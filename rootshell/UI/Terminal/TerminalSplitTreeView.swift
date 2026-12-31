@@ -11,6 +11,7 @@ import Observation
 import GhosttyKit
 import GameController
 import os
+import RootshellEffects
 
 struct TerminalSplitTreeView: UIViewRepresentable {
     @Environment(\.duoLayout) private var duoLayout
@@ -325,6 +326,19 @@ final class SplitTreeHostingView: UIView, IntegratedTabJoinObserver {
         return decoratedFrame(container)
     }
 
+    /// Where `pane` sits in this view while it is on screen, border or not.
+    func visibleFrame(of pane: SplitPaneView) -> CGRect? {
+        guard !pane.isDetachedForFullScreen else { return nil }
+        if let layer = tree?.floatingLayer(containing: pane) {
+            guard !layer.fillsWindow else { return nil }
+            let frame = mirroredFloatingPaneFrame(for: pane)
+            return frame.isEmpty ? nil : frame
+        }
+        guard let container = attachedContainers[ObjectIdentifier(pane)],
+              container.superview === self, !container.isHidden else { return nil }
+        return decoratedFrame(container)
+    }
+
     /// Capture server IDs separately from the view IDs used by the picker.
     /// herdr can rebind an existing terminal view when a pane moves.
     /// nil unless every pane belongs to one server window. The request says
@@ -550,6 +564,7 @@ final class SplitTreeHostingView: UIView, IntegratedTabJoinObserver {
             if !isActiveTab {
                 dismissPaneZoomPicker(restoreFocus: false)
                 paneSwipe.finish()
+                focusEffectStage?.stop()
             }
             refreshProgressBarRouting()
             if isActiveTab {
@@ -622,6 +637,10 @@ final class SplitTreeHostingView: UIView, IntegratedTabJoinObserver {
     }
     private(set) var focusedPane: SplitPaneView?
     private let cursorTransition = PaneCursorTransition()
+    var focusEffectStage: PaneFocusStage?
+    var focusEffectBounds = CGRect.zero
+    /// The panes the last focus effect played between, where they are now.
+    var focusEffectPanes: (() -> (PaneFocusPane, PaneFocusPane)?)?
     /// Floating panes: one chrome view per group, their panes' containers,
     /// and where a group the user is dragging sits until the server agrees.
     var floatingHost: FloatingPaneHostView?
@@ -714,7 +733,14 @@ final class SplitTreeHostingView: UIView, IntegratedTabJoinObserver {
         let settingChanges = SettingsStore.shared.changes()
         let fingerprintChanges = HostFingerprintRegistry.shared.changes()
         let cornerChanges = SettingsStore.shared.changes()
+        let effectChanges = SettingsStore.shared.changes()
         hostTintTasks = [
+            Task { @MainActor in
+                PaneFocusStage.warm(SettingsStore.shared.value(Settings.Shaders.paneFocusEffect))
+                for await change in effectChanges where change.contains(Settings.Shaders.paneFocusEffect.name) {
+                    PaneFocusStage.warm(SettingsStore.shared.value(Settings.Shaders.paneFocusEffect))
+                }
+            },
             Task { @MainActor [weak self] in
                 for await change in settingChanges where change.contains(Settings.Theme.hostTint.name)
                     || change.contains(Settings.Window.dimInactivePanes.name) {
@@ -832,9 +858,15 @@ final class SplitTreeHostingView: UIView, IntegratedTabJoinObserver {
         }
         let focusChanged = self.focusedPane !== focusedPane
         if !animateFocus || treeChanged || focusChanged { cursorTransition.cancel() }
-        if animateFocus, focusChanged, let old = self.focusedPane?.asTerminal, let new = focusedPane?.asTerminal,
-           !treeChanged || self.tree?.hasSamePaneGeometry(as: tree) == true {
+        let panesMoved = treeChanged && self.tree?.hasSamePaneGeometry(as: tree) != true
+        if animateFocus, focusChanged, let old = self.focusedPane?.asTerminal, let new = focusedPane?.asTerminal, !panesMoved {
             animateCursor(from: old, to: new)
+        }
+        if panesMoved || !animateFocus { focusEffectStage?.stop() }
+        var focusEffectPlays = false
+        if animateFocus, focusChanged, let old = self.focusedPane, let new = focusedPane,
+           !panesMoved, !paneRearrangement.isDragging, dividerDrags.isEmpty, !isDraggingFloatingCard, paneZoomPicker == nil {
+            focusEffectPlays = playFocusEffect(from: old, to: new)
         }
         if treeChanged || focusChanged { dismissPaneZoomPicker(restoreFocus: false) }
         if treeChanged {
@@ -847,13 +879,13 @@ final class SplitTreeHostingView: UIView, IntegratedTabJoinObserver {
             nestedServerRoot = mixed ? tree.root?.serverSubtree : nil
             serverFrame = nil
         }
-        if let slidingPane, slidingPane.terminalView !== focusedPane {
+        if let slidingPane, slidingPane.terminalView !== focusedPane, slidingPane.keyboardHandoff == nil {
             keyboardSlideChanged(in: slidingPane, depth: 0)
         }
         if focusChanged, let previous = self.focusedPane,
            let wrapper = attachedContainers[ObjectIdentifier(previous)] as? Ghostty.TerminalScrollView,
-           wrapper.keyboardParked || wrapper.fullScreenKeyboardHidden {
-            wrapper.stopKeyboardParking()
+           wrapper.keyboardParked || wrapper.fullScreenKeyboardHidden, wrapper.keyboardHandoff == nil {
+            wrapper.stopKeyboardParking(focusMoved: true)
         }
         self.tree = tree
         self.focusedPane = focusedPane
@@ -865,7 +897,9 @@ final class SplitTreeHostingView: UIView, IntegratedTabJoinObserver {
         paneSwipe.hostDidUpdate()
         refreshProgressBarRouting()
         setNeedsLayout()
+        easesPaneDimming = focusEffectPlays
         updateFocusAppearance()
+        easesPaneDimming = false
     }
 
     /// Ghostty's movement history is per surface. Only the host can take a
@@ -883,10 +917,10 @@ final class SplitTreeHostingView: UIView, IntegratedTabJoinObserver {
         let theme = ThemeManager.shared.themeInfo(for: name)?.colors ?? .default
         let look = CursorStageLook(theme: theme, cursor: manager)
         let scale = max(1, traitCollection.displayScale)
-        let previous = look.cursorRect(in: source, fontSize: old.fontSizeOverride ?? FontManager.shared.currentFontSize,
-                                       displayScale: scale)
-        let current = look.cursorRect(in: destination, fontSize: new.fontSizeOverride ?? FontManager.shared.currentFontSize,
-                                      displayScale: scale)
+        let previous = look.cursorShape(in: source, displayScale: scale).rect
+        let current = look.cursorShape(in: destination, displayScale: scale)
+        // The text it lands on isn't known here; most prompts use the default color.
+        let cursorColor = look.cursorColors(on: look.foreground).cursor
         let size = bounds.size
         let cap = PowerManager.shared.coreFrameRange.max
         let interval = cap == 0 ? nil : 1.0 / Double(cap)
@@ -897,8 +931,8 @@ final class SplitTreeHostingView: UIView, IntegratedTabJoinObserver {
                 let elapsed = CACurrentMediaTime() - start
                 Rectangle().fill(CursorStageShader.trail(
                     effect: effect, size: size, cellHeight: destination.height, scale: scale,
-                    time: phase + elapsed, change: phase, current: current, previous: previous,
-                    look: look, overlay: true))
+                    time: phase + elapsed, change: phase, current: current.rect, previous: previous,
+                    radius: current.radius, cursorColor: cursorColor, look: look, overlay: true))
             }
             .ignoresSafeArea()
         }
@@ -1038,6 +1072,11 @@ final class SplitTreeHostingView: UIView, IntegratedTabJoinObserver {
                 slide.reservedHeight = terminalKeyboardUnderlap
             }
         }
+        for terminal in tree.terminalLeaves {
+            guard let wrapper = terminal.enclosingTerminalScrollView, let handoff = wrapper.keyboardHandoff,
+                  handoff.underlap != wrapper.bottomUnderlap else { continue }
+            wrapper.finishKeyboardHandoff()
+        }
         // Focus can move before SwiftUI delivers the new focusedPane, and
         // a newly adopted wrapper may already have a displaced keyboard.
         if let terminal = focusedPane?.asTerminal,
@@ -1085,6 +1124,7 @@ final class SplitTreeHostingView: UIView, IntegratedTabJoinObserver {
     func detachAllPanes() {
         if let slidingPane { keyboardSlideChanged(in: slidingPane, depth: 0) }
         cursorTransition.cancel()
+        focusEffectStage?.stop()
         dismissPaneZoomPicker(restoreFocus: false)
         hasCompletedHerdrLayout = false
         herdrMetricsRefresh.cancel()
@@ -1145,7 +1185,12 @@ final class SplitTreeHostingView: UIView, IntegratedTabJoinObserver {
     override func layoutSubviews() {
         super.layoutSubviews()
         // Dividers and floating cards promote themselves during layout.
-        defer { cursorTransition.layout(in: self) }
+        defer {
+            followFocusEffect()
+            focusEffectStage?.layout()
+            playSwipeArrival()
+            cursorTransition.layout(in: self)
+        }
         hasCompletedHerdrLayout = false
         dividerReuseIndex = 0
 
@@ -1277,6 +1322,7 @@ final class SplitTreeHostingView: UIView, IntegratedTabJoinObserver {
         // A sole tiled pane sizes its window itself, panes floating over it or not.
         guard (nestedServerRoot ?? tree.root)?.leaves().count != 1,
               let pane = tree.terminalLeaves.first(where: { $0.isTmuxPane }),
+              !pane.suppressPTYSizeUpdates,
               let binding = pane.tmuxPaneBinding,
               let controller = TmuxController.controller(forOwnerSurface: binding.parentSurface),
               let cells = tmuxWindowCells()
@@ -2221,6 +2267,8 @@ final class SplitTreeHostingView: UIView, IntegratedTabJoinObserver {
     }
 
     static let inactiveTerminalOpacity = 0.7
+    /// Set while a focus effect starts, so the dimming moves with it.
+    private var easesPaneDimming = false
 
     private func applyFocusAppearance(to pane: SplitPaneView, showBorder: Bool) {
         let identifier = ObjectIdentifier(pane)
@@ -2232,8 +2280,10 @@ final class SplitTreeHostingView: UIView, IntegratedTabJoinObserver {
         // Fade the terminal inside its wrapper so the card and focus chrome
         // stay opaque. A zoomed leaf can still be eligible for a border.
         if let terminal = pane.asTerminal, container.superview === self {
+            terminal.easesDimming = easesPaneDimming
             terminal.isDimmedInSplit = showBorder && tree?.zoomed == nil && focusedPane != nil && !isFocused
                 && !pane.isDetachedForFullScreen && SettingsStore.shared.value(Settings.Window.dimInactivePanes)
+            terminal.easesDimming = false
         }
 
         // Checked out for full screen: never paint a focus border around the
@@ -2419,11 +2469,13 @@ final class SplitTreeHostingView: UIView, IntegratedTabJoinObserver {
         paneCardGaps.update(gaps.copy(using: &transform), for: surfaceTabID, from: self)
     }
 
-    func resolvedBorderColor() -> UIColor {
+    func resolvedBorderColor() -> UIColor { Self.focusBorderColor(accent: highlightColor) }
+
+    static func focusBorderColor(accent: UIColor) -> UIColor {
         let store = SettingsStore.shared
         switch store.value(Settings.Window.splitFocusBorderColor) {
         case .accent:
-            return highlightColor
+            return accent
         case .gray:
             return .systemGray
         case .custom:
@@ -2432,7 +2484,7 @@ final class SplitTreeHostingView: UIView, IntegratedTabJoinObserver {
                let color = UIColor(hex: store.value(Settings.Window.splitFocusBorderCustomColor)) {
                 return color
             }
-            return highlightColor
+            return accent
         }
     }
 
@@ -2732,7 +2784,7 @@ final class CardRimView: UIView {
 
 // MARK: - Divider Handle
 
-private final class SplitDividerHandleView: UIView {
+private final class SplitDividerHandleView: UIView, UIGestureRecognizerDelegate {
     var onTouchTap: (() -> Void)?
     var onResize: ((SplitTree<SplitPaneView>.Node, Double) -> Void)?
     /// Fired once when the drag finishes (commit point), so a tmux split can push
@@ -2762,6 +2814,7 @@ private final class SplitDividerHandleView: UIView {
 
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
+        doubleTap.delegate = self
         addGestureRecognizer(doubleTap)
 
         pan.require(toFail: doubleTap)
@@ -2878,6 +2931,11 @@ private final class SplitDividerHandleView: UIView {
         }
     }
 
+    /// Only the double-tap asks. Off, it takes no touches, so taps and drags don't wait for it.
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        SettingsStore.shared.value(Settings.Gestures.equalizeFromDivider)
+    }
+
     @objc private func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
         guard let node else { return }
         NotificationCenter.default.post(name: .equalizeSplits, object: node.leftmostLeaf())
@@ -2979,6 +3037,7 @@ extension Notification.Name {
     static let toggleHTTPCapture = Notification.Name("com.rootshell.toggleHTTPCapture")
     static let toggleAgentInbox = Notification.Name("com.rootshell.toggleAgentInbox")
     static let toggleGitDiff = Notification.Name("com.rootshell.toggleGitDiff")
+    static let toggleImageGallery = Notification.Name("com.rootshell.toggleImageGallery")
     static let reopenClosedTab = Notification.Name("com.rootshell.reopenClosedTab")
     static let toggleThemePicker = Notification.Name("com.rootshell.toggleThemePicker")
     static let toggleClipboardManager = Notification.Name("com.rootshell.toggleClipboardManager")

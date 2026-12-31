@@ -79,6 +79,18 @@ struct GestureHelpView: View {
                 requirement: "Requires the built-in Terminal Keyboard."
             )
             helpRow(
+                .letterFlick,
+                "Symbols on letter keys",
+                "Flick up on a letter to type the symbol in its corner. Slide back down before you lift to type the letter instead. Hold the letter to choose between its symbol and its accents. With Shift on or locked, both give the shifted symbol. Keyboard Keys in Terminal Keyboard settings changes what each key types.",
+                requirement: "Requires the built-in Terminal Keyboard."
+            )
+            helpRow(
+                .twoFingerSwipe,
+                "Two-finger swipes",
+                "Slide two fingers across the keys in any direction to send arrow keys, as on a trackpad. Keep moving to send more. Keyboard Keys in Terminal Keyboard settings can give each direction its own action, such as a custom key, Paste, or the next tab.",
+                requirement: "Requires the built-in Terminal Keyboard."
+            )
+            helpRow(
                 .keyboardPages,
                 "Keyboard pages",
                 "Swipe left or right across the built-in keyboard's keys to cycle through Typing, Symbols, Navigation, and Shortcuts.",
@@ -227,7 +239,8 @@ struct GestureHelpView: View {
             helpRow(
                 .equalizeSplits,
                 "Equalize panes",
-                "Double-click a divider between split panes to give the panes equal sizes."
+                "Double-click a divider between split panes to give the panes equal sizes.",
+                requirement: "Requires Equalize Panes from Divider in Terminal → Gestures."
             )
             helpRow(
                 .rearrangePanes,
@@ -239,7 +252,8 @@ struct GestureHelpView: View {
             helpRow(
                 .equalizeSplits,
                 "Equalize panes",
-                "Double-tap a divider between split panes to give the panes equal sizes."
+                "Double-tap a divider between split panes to give the panes equal sizes.",
+                requirement: "Requires Equalize Panes from Divider in Terminal → Gestures."
             )
             #if !os(visionOS)
             helpRow(

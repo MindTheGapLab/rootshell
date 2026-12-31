@@ -103,6 +103,11 @@ struct KeyboardToolbarRepresentable: UIViewRepresentable {
             NotificationCenter.default.post(name: .togglePaneZoom, object: pane)
         }
 
+        toolbar.onEqualizePanesRequested = { [weak coordinator] in
+            guard let pane = coordinator?.focusedPane else { return }
+            NotificationCenter.default.post(name: .equalizeSplits, object: pane)
+        }
+
         toolbar.onNewConnectionRequested = { [weak toolbar] in
             NotificationCenter.default.post(name: .newTab, object: toolbar)
         }
@@ -141,6 +146,10 @@ struct KeyboardToolbarRepresentable: UIViewRepresentable {
 
         toolbar.onGitDiffRequested = { [weak toolbar] in
             NotificationCenter.default.post(name: .toggleGitDiff, object: toolbar)
+        }
+
+        toolbar.onImageGalleryRequested = { [weak coordinator] in
+            coordinator?.focusedTerminal?.toggleImageGallery()
         }
 
         toolbar.onModifiersChanged = { [weak coordinator] modifiers in
@@ -225,6 +234,10 @@ struct KeyboardToolbarRepresentable: UIViewRepresentable {
         func sendKeyCombo(_ combo: SequenceStep.KeyCombo) -> Bool {
             focusedTerminal?.sendKeyCombo(combo) ?? false
         }
+
+        var pasteIsLate: Bool { focusedTerminal?.pasteIsLate ?? false }
+
+        var macroTarget: KeyboardButtonDelegate? { focusedTerminal }
 
         func sendSequenceData(_ data: Data) {
             focusedTerminal?.sendSequenceData(data)

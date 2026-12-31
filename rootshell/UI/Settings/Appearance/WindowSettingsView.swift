@@ -6,6 +6,7 @@
 //  pages for the tab bar, tab switcher, panes, display, and text selection.
 //
 
+import RootshellEffects
 import SwiftUI
 
 // MARK: - Hub
@@ -690,7 +691,6 @@ struct WindowTabSwitcherSettingsView: View {
     @Setting(Settings.Sidebar.textSize) private var tabSidebarTextSize
     @Setting(Settings.Sidebar.buttonSize) private var tabSidebarButtonSize
     @Setting(Settings.Sidebar.density) private var tabSidebarDensity
-    @Setting(Settings.Sidebar.agentRowStyle) private var tabSidebarAgentRowStyle
     @Setting(Settings.Sidebar.autoHideOnSelect) private var autoHideOnSelect
 
     /// Compact layouts present tabs in a switcher; regular ones in a sidebar.
@@ -803,15 +803,7 @@ struct WindowTabSwitcherSettingsView: View {
                 .pickerStyle(.menu)
                 .themedRow()
 
-                Picker(selection: $tabSidebarAgentRowStyle) {
-                    ForEach(SidebarAgentRowStyle.allCases, id: \.self) { option in
-                        Text(option.displayName).tag(option)
-                    }
-                } label: {
-                    Text("Agent Rows")
-                        .settingRow(Settings.Sidebar.agentRowStyle)
-                }
-                .pickerStyle(.menu)
+                AgentRowStylePicker()
                 .themedRow()
             } footer: {
                 Text("Agent rows show a coding agent's status, project and branch on up to two extra lines.")
@@ -820,6 +812,29 @@ struct WindowTabSwitcherSettingsView: View {
         .themedList()
         .navigationTitle(Self.title(horizontalSizeClass))
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// How much detail an agent's sidebar row shows. Also on the Coding Agents page.
+struct AgentRowStylePicker: View {
+    var icon: String?
+    @Setting(Settings.Sidebar.agentRowStyle) private var style
+
+    var body: some View {
+        Picker(selection: $style) {
+            ForEach(SidebarAgentRowStyle.allCases, id: \.self) { option in
+                Text(option.displayName).tag(option)
+            }
+        } label: {
+            HStack(spacing: 12) {
+                if let icon {
+                    SettingsIcon(systemName: icon)
+                }
+                Text("Agent Rows")
+            }
+            .settingRow(Settings.Sidebar.agentRowStyle)
+        }
+        .pickerStyle(.menu)
     }
 }
 
@@ -834,6 +849,7 @@ struct WindowPanesSettingsView: View {
     @State private var paddingMoment = false
     @State private var paddingToken = 0
     @Setting(Settings.Window.dimInactivePanes) private var dimInactivePanes
+    @Setting(Settings.Shaders.paneFocusEffect) private var paneFocusEffect
     @Setting(Settings.Window.splitFocusBorderStyle) private var splitFocusBorderStyle
     @Setting(Settings.Window.splitFocusBorderColor) private var splitFocusBorderColor
     @Setting(Settings.Window.splitFocusBorderCustomColor) private var splitFocusBorderCustomHex
@@ -945,6 +961,18 @@ struct WindowPanesSettingsView: View {
                     }
                     .themedRow()
                 }
+
+                NavigationLink(value: SettingsSearchDestination.paneFocusEffects) {
+                    HStack {
+                        Text("Pane Focus Effects")
+                            .settingRow(Settings.Shaders.paneFocusEffect)
+                        Spacer()
+                        Text(paneFocusEffect.title)
+                            .themedForeground(.secondary)
+                            .font(.subheadline)
+                    }
+                }
+                .themedRow()
             } header: {
                 SettingGroupHeader("Split Panes", group: .window)
             } footer: {

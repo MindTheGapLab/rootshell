@@ -16,17 +16,9 @@ extension UIPasteboard {
     /// 2. Falls back to strictly-read plain-text UTIs (avoids Mac Catalyst's
     ///    `.string` bridge, which can surface HTML/RTF bytes when a source
     ///    registers only rich types).
-    func getOpinionatedStringContents() -> String? {
+    func getOpinionatedStringContents() throws -> String? {
         if let urls = self.urls, !urls.isEmpty {
-            return urls
-                .map { url -> String in
-                    if url.isFileURL {
-                        return Ghostty.Shell.escape(url.path)
-                    } else {
-                        return url.absoluteString
-                    }
-                }
-                .joined(separator: " ")
+            return try Ghostty.Shell.pasteText(for: urls)
         }
 
         if let text = strictPlainText(), !text.isEmpty {
@@ -34,6 +26,18 @@ extension UIPasteboard {
         }
 
         return nil
+    }
+
+    /// Whether every item is text or a link, with no file or image beside it.
+    /// Looks at types only, so it never triggers the paste-permission prompt.
+    var holdsOnlyTextOrLinks: Bool {
+        guard !hasImages, let items = types(forItemSet: nil), !items.isEmpty else { return false }
+        return items.allSatisfy { identifiers in
+            let types = identifiers.compactMap { UTType($0) }
+            return types.contains { $0.conforms(to: .plainText) || $0.conforms(to: .url) }
+                && !types.contains { $0.conforms(to: .fileURL) || $0.conforms(to: .image) || $0.conforms(to: .pdf) }
+                && !identifiers.contains("com.apple.finder.node")
+        }
     }
 
     /// Returns true if the pasteboard contains content suitable for pasting into a terminal.
@@ -64,10 +68,10 @@ extension UIPasteboard {
     /// The representation of `mime` for a Ghostty clipboard read, or nil if the
     /// pasteboard can't serve it. `text/plain` uses the opinionated string so
     /// pastes keep their URL and file-path handling.
-    func ghosttyData(forMime mime: String) -> Data? {
+    func ghosttyData(forMime mime: String) throws -> Data? {
         switch mime {
         case "text/plain":
-            guard let text = getOpinionatedStringContents() else { return nil }
+            guard let text = try getOpinionatedStringContents() else { return nil }
             return Data(text.utf8)
         case "text/uri-list":
             guard let urls, !urls.isEmpty else { return nil }
@@ -75,6 +79,20 @@ extension UIPasteboard {
         default:
             guard let type = UTType(mimeType: mime) else { return nil }
             return data(forPasteboardType: type.identifier)
+        }
+    }
+
+    /// Whether the pasteboard may serve `mime`, from declared types only, so
+    /// the check never triggers the paste-permission prompt.
+    func mayHaveGhosttyData(forMime mime: String) -> Bool {
+        switch mime {
+        case "text/plain":
+            return hasPasteableContentWithoutPrompt
+        case "text/uri-list":
+            return hasURLs
+        default:
+            guard let type = UTType(mimeType: mime) else { return false }
+            return contains(pasteboardTypes: [type.identifier])
         }
     }
 

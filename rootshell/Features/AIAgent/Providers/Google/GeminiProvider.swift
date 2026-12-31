@@ -31,6 +31,7 @@ final class GeminiProvider: AIProvider {
     private var currentTask: Task<Void, Never>?
 
     var selectedModelID: String
+    var reasoningEffort: AIReasoningEffort?
 
     var isConfigured: Bool {
         !apiKey.isEmpty
@@ -71,7 +72,7 @@ final class GeminiProvider: AIProvider {
 
         try checkHTTPResponse(httpResponse, data: data, modelID: selectedModelID)
 
-        let geminiResponse = try JSONDecoder().decode(GeminiResponse.self, from: data)
+        let geminiResponse = try JSONDecoder().boundedDecode(GeminiResponse.self, from: data)
         return parseResponse(geminiResponse)
     }
 
@@ -245,7 +246,8 @@ final class GeminiProvider: AIProvider {
             tools: geminiTools.isEmpty ? nil : geminiTools,
             generationConfig: GeminiGenerationConfig(
                 maxOutputTokens: maxTokens,
-                temperature: effectiveTemperature
+                temperature: effectiveTemperature,
+                thinkingConfig: reasoningEffort.map { GeminiThinkingConfig(effort: $0, modelID: selectedModelID) }
             )
         )
 
@@ -375,7 +377,7 @@ final class GeminiProvider: AIProvider {
 
     private func parseJSONArguments(_ jsonString: String) -> [String: AnyCodableValue] {
         guard let data = jsonString.data(using: .utf8),
-              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+              let dict = try? JSONSerialization.boundedObject(with: data) as? [String: Any] else {
             return [:]
         }
         return dict.mapValues { AnyCodableValue.from($0) }
@@ -464,7 +466,7 @@ final class GeminiProvider: AIProvider {
                     AIUsageStats(
                         promptTokens: usage.inputTokens,
                         completionTokens: usage.outputTokens,
-                        totalTokens: usage.totalTokenCount ?? (usage.inputTokens + usage.outputTokens)
+                        totalTokens: usage.totalTokenCount ?? usage.inputTokens.addingSaturating(usage.outputTokens)
                     )
                 }
                 continuation.yield(.responseComplete(usage: usageStats, finishReason: finishReason))
@@ -515,7 +517,7 @@ final class GeminiProvider: AIProvider {
             AIUsageStats(
                 promptTokens: u.inputTokens,
                 completionTokens: u.outputTokens,
-                totalTokens: u.totalTokenCount ?? (u.inputTokens + u.outputTokens)
+                totalTokens: u.totalTokenCount ?? u.inputTokens.addingSaturating(u.outputTokens)
             )
         }
 

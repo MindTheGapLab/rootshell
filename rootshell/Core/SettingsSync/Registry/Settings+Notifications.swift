@@ -86,13 +86,16 @@ nonisolated extension Settings {
             title: String(localized: "Detect Coding Agents", comment: "Setting title"))
         static let attentionBadges = SettingKey(
             "agentAttentionBadgesEnabled", default: true, group: .codingAgents, configKey: "agent-attention-badges-enabled",
-            title: String(localized: "Show Attention Badges", comment: "Setting title"))
+            title: String(localized: "Status Badges", comment: "Setting title"))
         static let projectProbes = SettingKey(
             "agentProjectProbes", default: true, group: .codingAgents, configKey: "agent-project-probes",
-            title: String(localized: "Look Up Project Details", comment: "Setting title"))
+            title: String(localized: "Project & Branch", comment: "Setting title"))
         static let usageTracking = SettingKey(
             "agentUsageTrackingEnabled", default: true, group: .codingAgents, configKey: "agent-usage-tracking-enabled",
-            title: String(localized: "Show Subscription Usage", comment: "Setting title"))
+            title: String(localized: "Subscription Usage", comment: "Setting title"))
+        static let imagePreviews = SettingKey(
+            "agentImagePreviewsEnabled", default: false, group: .codingAgents, configKey: "agent-image-previews-enabled",
+            title: String(localized: "Image Previews", comment: "Setting title"))
         static let inboxSort = SettingKey(
             "agentInboxSort", default: "static", group: .codingAgents, policy: .localByDefault, configKey: "agent-inbox-sort",
             title: String(localized: "Agent Sort", comment: "Setting title"))
@@ -102,7 +105,7 @@ nonisolated extension Settings {
 
         static let all: [AnySettingDefinition] = [
             detectionEnabled.erased, attentionBadges.erased, projectProbes.erased, usageTracking.erased,
-            inboxSort.erased, usageAccountStates.erased,
+            imagePreviews.erased, inboxSort.erased, usageAccountStates.erased,
         ]
     }
 
@@ -210,6 +213,20 @@ nonisolated extension Settings {
             configKey: "clipboard-manager-retention",
             title: String(localized: "Keep Clipboard History", comment: "Setting title"))
 
-        static let all: [AnySettingDefinition] = [managerEnabled.erased, requireBiometric.erased, retention.erased]
+        /// `user@host:port` targets whose programs may read the clipboard
+        /// (OSC 52 / kitty) without asking. Device-only: an approval made on
+        /// one device must not apply on another.
+        static let programReadApprovedHosts = SettingKey(
+            "clipboardProgramReadApprovedHosts", default: [String](), group: .clipboard, policy: .deviceOnly,
+            title: String(localized: "Hosts Allowed to Read the Clipboard", comment: "Setting title"))
+        /// Programs on every host may read the clipboard without asking.
+        static let programReadAllowAllHosts = SettingKey(
+            "clipboardProgramReadAllowAllHosts", default: false, group: .clipboard, policy: .deviceOnly,
+            title: String(localized: "Allow All Hosts to Read the Clipboard", comment: "Setting title"))
+
+        static let all: [AnySettingDefinition] = [
+            managerEnabled.erased, requireBiometric.erased, retention.erased,
+            programReadApprovedHosts.erased, programReadAllowAllHosts.erased,
+        ]
     }
 }

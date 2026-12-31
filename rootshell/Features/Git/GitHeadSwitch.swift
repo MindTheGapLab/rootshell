@@ -241,16 +241,11 @@ enum GitHeadSwitch {
         try lg2Check(git_repository_index(&index, repo), "failed to open index")
         defer { git_index_free(index) }
         let workdir = git_repository_workdir(repo).map { String(cString: $0) } ?? ""
-        let manager = FileManager.default
         for position in 0..<git_index_entrycount(index) {
             guard !workdir.isEmpty, let raw = git_index_get_byindex(index, position)?.pointee.path else { continue }
             let path = String(cString: raw)
-            try? manager.removeItem(atPath: workdir + path)
-            var parent = (path as NSString).deletingLastPathComponent
-            while !parent.isEmpty, (try? manager.contentsOfDirectory(atPath: workdir + parent))?.isEmpty == true {
-                try? manager.removeItem(atPath: workdir + parent)
-                parent = (parent as NSString).deletingLastPathComponent
-            }
+            _ = try GitPathspec.removeTrackedFile(path, workdir: workdir)
+            GitPathspec.removeEmptyParents(of: path, workdir: workdir)
         }
         try lg2Check(git_index_clear(index), "failed to clear index")
         try lg2Check(git_index_write(index), "failed to write index")
@@ -273,9 +268,12 @@ enum GitHeadSwitch {
             guard let entry = git_reflog_entry_byindex(reflog, index),
                   let raw = git_reflog_entry_message(entry) else { continue }
             let message = String(cString: raw)
-            guard message.hasPrefix("checkout: moving from "),
-                  let range = message.range(of: " to ", options: .backwards) else { continue }
-            return String(message[message.index(message.startIndex, offsetBy: "checkout: moving from ".count)..<range.lowerBound])
+            let prefix = "checkout: moving from "
+            guard message.hasPrefix(prefix) else { continue }
+            // Search after the prefix: its last space can also start " to ".
+            let names = message.dropFirst(prefix.count)
+            guard let separator = names.range(of: " to ") else { continue }
+            return String(names[..<separator.lowerBound])
         }
         return nil
     }

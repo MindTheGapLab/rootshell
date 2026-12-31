@@ -177,7 +177,6 @@ extension MainView {
             onTransferToNearby: { tab in actions.main.transferTabToNearby(tab) },
             tabHasThemeOverride: { id in actions.main.tabHasThemeOverride(id) },
             onClearThemeOverride: { id in actions.main.themeOverrideManager.clearTabOverride(tabId: id) },
-            onMoveTabToNewWindow: { tab in actions.main.moveTabToNewWindow(tab) },
             onMoveTabsToNewWindow: { ids in actions.main.moveTabsToNewWindow(ids) },
             sheetThemeColors: sheetTheme.themeColors,
             sheetAccentColor: sheetTheme.accentColor,
@@ -250,6 +249,11 @@ extension MainView {
         let tab = terminals[selectedTabIndex]
         if tab.isRexWindow, let controller = RexController.controller(forTab: tab) {
             controller.detachSession(of: tab)
+            return
+        }
+        // A sibling shell may have its own raw or passthrough attachment.
+        if let focused = tab.focusedTerminal, let controller = HerdrCoreController.controller(for: focused) {
+            controller.detach()
             return
         }
         _ = MuxSessionDetach.detach(tab: tab, tmuxController: tmuxControllerForTab)

@@ -408,9 +408,6 @@ extension LocalShellSession {
         if command == "help" {
             displayHelp()
             return
-        } else if lowerCommand == "shelltest" || lowerCommand.hasPrefix("shelltest ") {
-            handleShellTestCommand(trimmedCommand)
-            return
         } else if command == "history" {
             displayHistory()
             return
@@ -830,7 +827,7 @@ extension LocalShellSession {
             guard let self = self else { return }
 
             // Clear screen and home cursor
-            self.onOutput?("\u{1b}[2J\u{1b}[H")
+            self.onOutput?(ShellBuiltins.clearScreenSequence)
 
             // Update tab title
             let currentPath = sessionCurrentDirectory
@@ -1016,10 +1013,11 @@ extension LocalShellSession {
 
     /// Strip PUA quote markers from a tokenized word to get plain text.
     private static func stripPUAMarkers(_ text: String) -> String {
-        text.filter { c in
-            c != ShellTokenizer.singleQuoteStart && c != ShellTokenizer.singleQuoteEnd &&
-            c != ShellTokenizer.doubleQuoteStart && c != ShellTokenizer.doubleQuoteEnd
-        }
+        String(String.UnicodeScalarView(text.unicodeScalars.filter { scalar in
+            let c = Character(scalar)
+            return c != ShellTokenizer.singleQuoteStart && c != ShellTokenizer.singleQuoteEnd &&
+                c != ShellTokenizer.doubleQuoteStart && c != ShellTokenizer.doubleQuoteEnd
+        }))
     }
 
     /// Split a command string into its first shell word and the remaining raw
@@ -1609,6 +1607,16 @@ extension LocalShellSession {
                 let name = Self.stripPUAMarkers(raw)
                 #if ENABLE_DEVTOOLS && os(iOS) && !targetEnvironment(macCatalyst)
                 if WasmToolRunner.names.contains(name) || name == "which" || name == "command" { return true }
+                #endif
+                #if !CHINA_BUILD
+                // It changes the proxy variables, which only the interpreter
+                // refreshes for the commands after it. `nc` doesn't, and reads
+                // typed lines, which the interpreter wouldn't echo.
+                if name == "tailscale" {
+                    guard case .word("nc") = tokenizer.next() else { return true }
+                    commandPosition = false
+                    continue
+                }
                 #endif
                 if ShellBuiltins.isInterpreterOnly(name) || sharedShellEnvironment.getFunction(name) != nil {
                     return true

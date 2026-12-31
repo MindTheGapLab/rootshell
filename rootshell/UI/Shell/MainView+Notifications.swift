@@ -143,6 +143,7 @@ extension MainView {
         // it without an intervening `onDisappear`). Drain the bag before
         // re-registering so a second call doesn't double up handlers.
         observerBag.removeAll()
+        setupTabTransferObservers()
 
         observerBag.observeOnMainActor(GhosttyCommandRouting.paneCommandNotification) { [self] notification in
             guard self.shouldHandleNotification(notification),
@@ -426,7 +427,7 @@ extension MainView {
         }
 
         observerBag.observeOnMainActor(.showHerdrWorkspaces) { [self] notification in
-            guard let controller = notification.object as? HerdrController, controller.hostWindowId == windowId else { return }
+            guard let controller = notification.object as? HerdrController, controller.askingWindowId == windowId else { return }
             herdrDashboardRequest = HerdrWorkspaceDashboardRequest(controller: controller, action: notification.userInfo?["action"] as? HerdrManagementAction)
         }
 
@@ -678,6 +679,12 @@ extension MainView {
             self.toggleAgentInbox()
         }
 
+        observerBag.observeOnMainActor(.toggleImageGallery) { [self] notification in
+            // A pane named in the notification is `PaneImageCenter`'s to handle.
+            guard !(notification.object is Ghostty.TerminalView), self.shouldHandleNotification(notification) else { return }
+            self.tabsModel.selectedTab?.focusedTerminal?.toggleImageGallery()
+        }
+
         observerBag.observeOnMainActor(.toggleGitDiff) { [self] notification in
             guard self.shouldHandleNotification(notification) else { return }
             // Another sheet owns the screen; closing the panel is always allowed.
@@ -723,7 +730,7 @@ extension MainView {
             self.showQuickSettingsOverlay = false
             self.showOpenInFolderOverlay = false
             guard !self.isSheetPresentedBesidesFloatingTabSidebar else { return }
-            self.ipLookupModel = IPLookupModel(clipboardText: UIPasteboard.general.getOpinionatedStringContents())
+            self.ipLookupModel = IPLookupModel(clipboardText: try? UIPasteboard.general.getOpinionatedStringContents())
             self.showIPLookup = true
         }
 

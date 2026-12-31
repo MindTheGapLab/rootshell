@@ -28,9 +28,15 @@ final class KeyboardScrollProxy: UIScrollView {
     let selectionPan = UIPanGestureRecognizer()
 
     func updateGestures(scrollMode: Bool) {
-        navigationGestures.update(scrollMode: scrollMode)
-        panGestureRecognizer.maximumNumberOfTouches = scrollMode ? 1 : 2
-        panGestureRecognizer.minimumNumberOfTouches = scrollMode ? 1 : 2
+        #if targetEnvironment(macCatalyst)
+        let cursor = false
+        #else
+        let cursor = trackpadCursor != nil
+        #endif
+        navigationGestures.update(scrollMode: scrollMode, trackpadCursor: cursor)
+        let fingers = scrollMode && !cursor ? 1 : 2
+        panGestureRecognizer.maximumNumberOfTouches = fingers
+        panGestureRecognizer.minimumNumberOfTouches = fingers
         appPan.minimumNumberOfTouches = panGestureRecognizer.minimumNumberOfTouches
         appPan.maximumNumberOfTouches = panGestureRecognizer.maximumNumberOfTouches
         selectionPress.isEnabled = scrollMode
@@ -43,6 +49,41 @@ final class KeyboardScrollProxy: UIScrollView {
         let location = convert(point, to: host)
         return location.x >= host.bounds.minX && location.x <= host.bounds.maxX
     }
+
+    #if !targetEnvironment(macCatalyst)
+    /// The pane's trackpad cursor while it shows. It owns fingers on the
+    /// shield just as it does on the terminal above.
+    private var trackpadCursor: TrackpadCursorController? {
+        guard let cursor = pane?.terminalView.trackpadCursor, cursor.isShowing else { return nil }
+        return cursor
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === appPan, let trackpadCursor,
+           !trackpadCursor.covers(appPan) || !trackpadCursor.allows(appPan) { return false }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let trackpadCursor else { return super.touchesBegan(touches, with: event) }
+        trackpadCursor.touchesBegan(touches, with: event)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let trackpadCursor else { return super.touchesMoved(touches, with: event) }
+        trackpadCursor.touchesMoved(touches, with: event)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let trackpadCursor else { return super.touchesEnded(touches, with: event) }
+        trackpadCursor.touchesEnded(touches, with: event)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let trackpadCursor else { return super.touchesCancelled(touches, with: event) }
+        trackpadCursor.touchesCancelled(touches, with: event)
+    }
+    #endif
 }
 
 extension Ghostty {
@@ -260,10 +301,18 @@ extension Ghostty {
     // The shared keyboard uncovers every bottom pane, including readers
     // whose scroll offset stays fixed. Only the covered track is inset.
     func updateScrollIndicator(visibleUnderlap: CGFloat) {
-        let bottom = TerminalScrollbarAvailabilityPolicy.indicatorBottomInset(
+        coveredUnderlap = TerminalScrollbarAvailabilityPolicy.indicatorBottomInset(
             underlap: bottomUnderlap, revealed: visibleUnderlap)
-        if scrollView.verticalScrollIndicatorInsets.bottom != bottom {
-            scrollView.verticalScrollIndicatorInsets.bottom = bottom
+    }
+
+    /// The part of `bottomUnderlap` the toolbar and keyboard still cover.
+    private(set) var coveredUnderlap: CGFloat = 0 {
+        didSet {
+            guard coveredUnderlap != oldValue else { return }
+            scrollView.verticalScrollIndicatorInsets.bottom = coveredUnderlap
+            #if !targetEnvironment(macCatalyst)
+            terminalView.trackpadCursor?.boundsDidChange()
+            #endif
         }
     }
 
@@ -284,6 +333,8 @@ extension Ghostty {
             }
             scrollViewBottomConstraint?.constant = bottomUnderlap
             terminalView.setNeedsLayout()
+            // The split view finishes a handoff once every pane has its new space.
+            if keyboardHandoff != nil { return applyCardClip() }
             if keyboardParked, bottomUnderlap > 0 {
                 updateKeyboardScrollRange()
                 // The expanded grid can keep identical scroll geometry, so
@@ -306,8 +357,11 @@ extension Ghostty {
                 cancelKeyboardReturn()
                 revealingKeyboardSpace = false
                 nonDragKeyboardReveal = false
+                endSharedKeyboardHide()
                 keyboardParked = false
                 setKeyboardGridExpanded(false)
+                // The parked edge sat a keyboard above the live rows.
+                if pinned && ownsKeyboardScroll { scrollToBottom() }
                 #if os(iOS) && !targetEnvironment(macCatalyst)
                 terminalView.keyboardAccessoryController?.setScrollbackDepth(0)
                 #endif
@@ -354,6 +408,9 @@ extension Ghostty {
             : true
         super.layoutSubviews()
         if layer.mask === cardMask { applyCardClip() }
+        placeImageStack()
+        // A new view for the pane, such as after a split, takes over what is showing.
+        if imageStackHostView == nil, terminalView.imagePreviews?.announced != nil { updateImageStack() }
         syncDocumentGeometryForLayout(
             priorOffset: priorOffset,
             hadPriorLayout: hadPriorLayout,
@@ -401,6 +458,10 @@ extension Ghostty {
 
     /// Attachment upload banner host view
     private var uploadBannerHostView: AttachmentUploadBannerHostView?
+
+    /// The newest image a program showed, in the corner for a few seconds.
+    private var imageStackHostView: PaneImageStackHostView?
+    private var imageStackTopConstraint: NSLayoutConstraint?
 
     /// SSH auth-banner card host view (shows SSH_MSG_USERAUTH_BANNER live
     /// during authentication)
@@ -527,12 +588,9 @@ extension Ghostty {
         // The gateway replaces the terminal's input surface. Route clicks and
         // scrolling to its hosted controls before capture, scrollbar, or
         // Catalyst's transparent-scroll-view routing can claim the event.
-        for gatewayView in [terminalView.herdrGatewayHost?.view, terminalView.herdrCoreGatewayHost?.view,
-                            terminalView.rexGatewayHost?.view] {
-            if let gatewayView,
-               let hitView = gatewayView.hitTest(convert(point, to: gatewayView), with: event) {
-                return hitView
-            }
+        if let gatewayView = terminalView.gatewayHost?.view,
+           let hitView = gatewayView.hitTest(convert(point, to: gatewayView), with: event) {
+            return hitView
         }
 
         // Query Ghostty directly for capture state (don't rely on cached isMouseCaptured)
@@ -569,7 +627,8 @@ extension Ghostty {
                 return hitView
             }
 
-            if let hitView = authBannerCardHitTest(point, with: event) ?? roamBannerHitTest(point, with: event) {
+            if let hitView = authBannerCardHitTest(point, with: event) ?? roamBannerHitTest(point, with: event)
+                ?? imageStackHitTest(point, with: event) {
                 return hitView
             }
 
@@ -627,7 +686,8 @@ extension Ghostty {
         // Same carve-out for the auth-banner card: it must stay tappable on
         // Catalyst where the in-bounds check below would otherwise return
         // terminalView for every click.
-        if let hitView = authBannerCardHitTest(point, with: event) ?? roamBannerHitTest(point, with: event) {
+        if let hitView = authBannerCardHitTest(point, with: event) ?? roamBannerHitTest(point, with: event)
+                ?? imageStackHitTest(point, with: event) {
             return hitView
         }
 
@@ -695,6 +755,12 @@ extension Ghostty {
         }
         let cardPoint = convert(point, to: cardView)
         return cardView.hitTest(cardPoint, with: event)
+    }
+
+    /// Same for the image stack. Scrolling over it still scrolls the terminal.
+    private func imageStackHitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard event?.type != .scroll, let stack = imageStackHostView else { return nil }
+        return stack.hitTest(convert(point, to: stack), with: event)
     }
 
     /// Same for the banner, which takes touches only while it has a button.
@@ -912,8 +978,24 @@ extension Ghostty {
         super.didMoveToWindow()
         // A moved pane may fall under another tab or window override.
         if window != nil { updatePaneContrast() }
-        else if returningFromScrollback || fullScreenKeyboardHidden { stopKeyboardParking() }
+        else if keyboardHandoff == nil, returningFromScrollback || fullScreenKeyboardHidden { stopKeyboardParking() }
     }
+
+    #if os(iOS) && !targetEnvironment(macCatalyst)
+    override func willMove(toWindow newWindow: UIWindow?) {
+        // A zoom change takes the pane out before focus moves. The hide
+        // belongs to the window, so hand it over while there still is one.
+        if newWindow == nil, window != nil {
+            terminalView.keyboardAccessoryController?.handOffSharedHide()
+            // The pane can come back in another wrapper, which knows nothing
+            // of the parked offset.
+            if keyboardHandoff?.atPrompt == true, let bar = terminalView.scrollbar {
+                terminalView.scrollToRowSmooth(row: Int(bar.total > bar.len ? bar.total - bar.len : 0), offset: 0)
+            }
+        }
+        super.willMove(toWindow: newWindow)
+    }
+    #endif
 
     private func setupDocumentView() {
         documentView.translatesAutoresizingMaskIntoConstraints = false
@@ -1275,7 +1357,7 @@ extension Ghostty {
     /// still renders the terminal.
     private func applyVerticalScrollState(isCaptured: Bool) {
         if fullScreenKeyboardHidden {
-            if !fullScreenApp { stopKeyboardParking() }
+            if !fullScreenApp { endKeyboardSlide() }
         } else if !ownsKeyboardScroll { relinquishKeyboardScroll() }
         let multiplexerActive = terminalView.multiplexerScrollActive
         let forwardsScroll = isCaptured || terminalView.usesHerdrFallbackScrolling
@@ -1781,6 +1863,74 @@ extension Ghostty {
         }
     }
 
+    // MARK: - Image Previews
+
+    /// Shows or removes the pane's newest image. A hidden pane keeps it for
+    /// when it is next on screen.
+    func updateImageStack() {
+        guard let previews = terminalView.imagePreviews, let announced = previews.announced,
+              let entry = previews.entry(announced.id) else {
+            imageStackHostView?.dismiss()
+            return
+        }
+        guard window != nil, terminalView.isTabVisible, bounds.width >= 200, bounds.height >= 160 else { return }
+        // A pointer holding it open was over a view that may be gone.
+        let longest = Date.now.addingTimeInterval(PaneImageStackHostView.lifetime)
+        let end = min(previews.announcementEnd ?? longest, longest)
+        guard end > .now else {
+            previews.dismissAnnouncement()
+            imageStackHostView?.dismiss()
+            return
+        }
+        previews.announcementEnd = end
+        let side: CGFloat = bounds.width < 500 ? 56 : 72
+        presentInImageStack(
+            .image(announced.thumbnail, id: announced.id, name: entry.name, count: previews.entries.count), side: side, until: end)
+    }
+
+    func showImageNote(_ text: String) {
+        presentInImageStack(.note(text), side: 0, until: .now.addingTimeInterval(PaneImageStackHostView.noteLifetime))
+    }
+
+    private func presentInImageStack(_ content: PaneImageStackView.Content, side: CGFloat, until end: Date) {
+        let hostView = imageStackHostView ?? makeImageStackHostView()
+        placeImageStack()
+        hostView.present(content, side: side, until: end)
+    }
+
+    private func makeImageStackHostView() -> PaneImageStackHostView {
+        let hostView = PaneImageStackHostView()
+        hostView.translatesAutoresizingMaskIntoConstraints = false
+        hostView.onOpen = { [weak self] in
+            guard let self, let previews = self.terminalView.imagePreviews, let id = previews.announced?.id else { return }
+            PaneImageGallery.present(previews, at: id, for: self.terminalView)
+        }
+        hostView.onExpired = { [weak self] in
+            self?.terminalView.imagePreviews?.dismissAnnouncement()
+            self?.imageStackHostView?.dismiss()
+        }
+        hostView.onExtended = { [weak self] in self?.terminalView.imagePreviews?.announcementEnd = $0 }
+        addSubview(hostView)
+        let top = hostView.topAnchor.constraint(equalTo: topAnchor)
+        NSLayoutConstraint.activate([
+            top,
+            // Clear of the scrollbar.
+            hostView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            hostView.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 4),
+        ])
+        imageStackTopConstraint = top
+        imageStackHostView = hostView
+        return hostView
+    }
+
+    /// Below the search bar, or a banner that reaches the corner.
+    func placeImageStack() {
+        let hasBanner = roamBannerHostView?.currentState != nil || uploadBannerHostView?.currentState != nil
+        let top: CGFloat = terminalView.searchState != nil ? 64 : hasBanner && bounds.width < 600 ? 44 : 2
+        guard let constraint = imageStackTopConstraint, constraint.constant != top else { return }
+        constraint.constant = top
+    }
+
     // MARK: - SSH Auth Banner Card Handling
 
     /// Re-homes every banner's hosting controller under a new parent view
@@ -1840,6 +1990,7 @@ extension Ghostty {
     /// constraint to a banner that has since disappeared (which would leave
     /// its vertical position ambiguous) or overlaps one that appeared later.
     private func refreshAuthBannerCardTopConstraint() {
+        placeImageStack()
         guard let hostView = authBannerCardHostView, hostView.superview === self else { return }
 
         let topAnchor: NSLayoutYAxisAnchor
@@ -2026,7 +2177,7 @@ extension Ghostty {
             }
         }
 
-        if fullScreenKeyboardHidden && !fullScreenApp { stopKeyboardParking() }
+        if fullScreenKeyboardHidden && !fullScreenApp { endKeyboardSlide() }
         // A scrollbar callback can arrive before the ownership observer.
         if (keyboardParked || siblingReveal > 0) && !ownsKeyboardScroll {
             relinquishKeyboardScroll()
@@ -2690,6 +2841,7 @@ extension Ghostty {
         proxy.scrollsToTop = false
         proxy.bounces = false
         proxy.alwaysBounceVertical = true
+        proxy.delaysContentTouches = false
         proxy.delegate = self
         // Selection handles are drawn in the app window, behind the keyboard
         // window's touch shield. Give an existing handle first claim on a pan.
@@ -2718,6 +2870,7 @@ extension Ghostty {
         #endif
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapKeyboardArea(_:)))
         tap.require(toFail: navigation.menu)
+        tap.delegate = self
         proxy.addGestureRecognizer(tap)
         return proxy
     }
@@ -3026,6 +3179,8 @@ extension Ghostty {
     }
 
     private weak var appKeyboardPan: UIPanGestureRecognizer?
+    /// Withheld from the app to its last sample, even if the slide ends first.
+    private weak var keyboardOnlyPan: UIPanGestureRecognizer?
     private var appDragDepth: CGFloat = 0
     private var returningAppKeyboard = false
     private var appSlideLink: CADisplayLink?
@@ -3036,12 +3191,15 @@ extension Ghostty {
             terminalView.surface.map { ghostty_surface_is_alternate_active($0) } == true
     }
 
-    private var canSlideInApp: Bool {
-        bottomUnderlap > 0 && terminalView.isFirstResponder && !terminalView.isActivelySelecting
+    /// The app scrolls with or without a keyboard to slide.
+    private var canScrollApp: Bool {
+        terminalView.isFirstResponder && !terminalView.isActivelySelecting
             && !keyboardParked && fullScreenApp
             && SettingsStore.shared.value(Settings.KeyboardToolbar.hideInScrollback)
             && SettingsStore.shared.value(Settings.KeyboardToolbar.hideInFullScreenApps)
     }
+
+    private var canSlideInApp: Bool { bottomUnderlap > 0 && canScrollApp }
 
     #if os(iOS) && !targetEnvironment(macCatalyst)
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -3050,7 +3208,14 @@ extension Ghostty {
         return pan.numberOfTouches == (terminalView.isTouchScrollMode ? 1 : 2) && abs(delta.y) > abs(delta.x)
     }
 
-    func trackAppScroll(_ pan: UIPanGestureRecognizer) {
+    /// True when the pan only moves the keyboard and the app must not see it.
+    func trackAppScroll(_ pan: UIPanGestureRecognizer) -> Bool {
+        if pan.state == .began { keyboardOnlyPan = nil }
+        slideAppKeyboard(with: pan)
+        return pan === keyboardOnlyPan
+    }
+
+    private func slideAppKeyboard(with pan: UIPanGestureRecognizer) {
         guard !terminalView.isPinchingFont else { return }
         guard let controller = terminalView.keyboardAccessoryController, bottomUnderlap > 0 else { return }
         switch pan.state {
@@ -3065,6 +3230,7 @@ extension Ghostty {
                 return
             }
             appKeyboardPan = pan
+            if SettingsStore.shared.value(Settings.KeyboardToolbar.fullScreenSwipeOnlyHides) { keyboardOnlyPan = pan }
             // The terminal resets translation after each change, but the
             // first change still includes the translation at recognition.
             appDragDepth = depth - translation.y
@@ -3086,6 +3252,7 @@ extension Ghostty {
 
     func restoreAppKeyboard() {
         guard fullScreenKeyboardHidden, !returningAppKeyboard, appSlide?.hiding != false else { return }
+        terminalView.keyboardAccessoryController?.endSharedSwipeHide()
         appKeyboardPan = nil
         appSlideLink?.invalidate()
         appSlideLink = nil
@@ -3112,6 +3279,7 @@ extension Ghostty {
         appSlide = .init(start: CACurrentMediaTime(), initialFraction: controller.visibleUnderlap / bottomUnderlap,
                          releaseVelocity: releaseVelocity, height: bottomUnderlap,
                          decelerationRate: UIScrollView.DecelerationRate.normal.rawValue)
+        if appSlide?.hiding == true { controller.shareSwipeHide() }
         let link = CADisplayLink(target: self, selector: #selector(stepAppKeyboard(_:)))
         appSlideLink = link
         link.add(to: .main, forMode: .common)
@@ -3129,7 +3297,7 @@ extension Ghostty {
             link.invalidate()
             appSlideLink = nil
             self.appSlide = nil
-            if !appSlide.hiding || !keyboardSlideMounted { stopKeyboardParking() }
+            if !appSlide.hiding || !keyboardSlideMounted { stopKeyboardParking() } else { removeSharedKeyboard() }
         }
     }
     #endif
@@ -3146,7 +3314,7 @@ extension Ghostty {
 
     private func relinquishKeyboardScroll() {
         siblingReveal = 0
-        stopKeyboardParking()
+        endKeyboardSlide()
     }
 
     private var canRevealKeyboardSpace: Bool {
@@ -3184,6 +3352,7 @@ extension Ghostty {
 
     private func parkKeyboard(followBottom: Bool) {
         keyboardParked = true
+        shareKeyboardHide()
         if followBottom, let bar = terminalView.scrollbar {
             followParkedBottom(bar)
         } else {
@@ -3208,7 +3377,66 @@ extension Ghostty {
         updateKeyboardScrollRange()
     }
 
-    func stopKeyboardParking() {
+    private func shareKeyboardHide() {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        terminalView.keyboardAccessoryController?.shareSwipeHide()
+        #endif
+    }
+
+    /// The keys are coming back in the terminal that has them.
+    private func endSharedKeyboardHide() {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        guard keyboardParked || fullScreenKeyboardHidden, terminalView.isFirstResponder else { return }
+        terminalView.keyboardAccessoryController?.endSharedSwipeHide()
+        #endif
+    }
+
+    /// Takes the slid keys away for real. An app's grid has already grown, so
+    /// do it as the slide ends: on a later focus change it would shrink and
+    /// grow again. History stays parked, where nothing has to resize.
+    @discardableResult
+    private func removeSharedKeyboard() -> Bool {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        guard keyboardParked || fullScreenKeyboardHidden, terminalView.isFirstResponder,
+              let controller = terminalView.keyboardAccessoryController,
+              !controller.toolbarOnlyMode, controller.hideIntent.isHidden else { return false }
+        beginKeyboardHandoff()
+        controller.enterToolbarOnlyMode()
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    /// An app started or ended under the slide.
+    private func endKeyboardSlide() {
+        if keyboardHandoff == nil, !removeSharedKeyboard() { stopKeyboardParking() }
+    }
+
+    /// The slid keyboard is being removed for good. The pane stays parked, its
+    /// grid already grown, until layout takes the keyboard's space. Leaving
+    /// sooner would show the rows a keyboard too high.
+    private(set) var keyboardHandoff: (underlap: CGFloat, atPrompt: Bool)?
+
+    func beginKeyboardHandoff() {
+        guard keyboardHandoff == nil, keyboardParked || fullScreenKeyboardHidden else { return }
+        keyboardHandoff = (bottomUnderlap, keyboardParked && isAtCurrentScrollRangeBottom())
+        setKeyboardGridExpanded(true)
+        (superview as? SplitTreeHostingView)?.resizeKeyboardPeers(of: self, expanded: true)
+    }
+
+    func finishKeyboardHandoff() {
+        guard let handoff = keyboardHandoff else { return }
+        (superview as? SplitTreeHostingView)?.keyboardSlideChanged(in: self, depth: 0)
+        stopKeyboardParking(focusMoved: true)
+        // The grown grid may not have reported its rows yet.
+        if handoff.atPrompt && ownsKeyboardScroll { scrollToBottom() }
+    }
+
+    /// `focusMoved` leaves a shared hide to the terminal taking over.
+    func stopKeyboardParking(focusMoved: Bool = false) {
+        if !focusMoved { endSharedKeyboardHide() }
+        keyboardHandoff = nil
         if returningAppKeyboard {
             returningAppKeyboard = false
             scrollbackGestures.setContentOffset(scrollbackGestures.contentOffset, animated: false)
@@ -3303,6 +3531,7 @@ extension Ghostty {
 
     private func returnFromScrollback() {
         guard !returningFromScrollback, !terminalView.isActivelySelecting else { return }
+        endSharedKeyboardHide()
         revealingKeyboardSpace = false
         nonDragKeyboardReveal = false
         stopOtherScrolls(except: nil)
@@ -3440,9 +3669,12 @@ extension Ghostty {
         guard !terminalView.isPinchingFont else { return }
         takeDirectScrollControl()
         cancelKeyboardReturn()
-        nonDragKeyboardReveal = false
+        // A finger can catch the return with the keys still parked.
+        if keyboardParked { shareKeyboardHide() }
         revealingKeyboardSpace = canRevealKeyboardSpace &&
             scrollableOffsetRangeY().upperBound - self.scrollView.contentOffset.y <= bottomUnderlap + 1
+        // From deeper history the keys are gone at once. Park where it ends.
+        nonDragKeyboardReveal = canRevealKeyboardSpace && !revealingKeyboardSpace
         stopOtherScrolls(except: scrollView)
         if scrollView !== self.scrollView {
             syncScrollbackGestures(scrollView)
@@ -4350,10 +4582,20 @@ final class TabSwipeYieldingScrollView: LayoutAwareScrollView {
 extension Ghostty.TerminalScrollView: UIGestureRecognizerDelegate {
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         if gestureRecognizer.view === terminalView {
-            return !terminalView.isMouseCaptured && !terminalView.usesHerdrFallbackScrolling && canSlideInApp
+            return !terminalView.isMouseCaptured && !terminalView.usesHerdrFallbackScrolling && canScrollApp
+        }
+        let point = touch.location(in: terminalView)
+        if gestureRecognizer is UITapGestureRecognizer {
+            #if !targetEnvironment(macCatalyst)
+            // The trackpad cursor owns fingers: it clicks at its pointer and returns the
+            // keyboard itself. Pencil and mouse still click where they point.
+            if touch.type == .direct, terminalView.trackpadCursor?.isShowing == true {
+                return !terminalView.bounds.contains(point)
+            }
+            #endif
+            return true
         }
         guard keyboardParked, ownsKeyboardScroll, let proxy = gestureRecognizer.view as? KeyboardScrollProxy else { return false }
-        let point = touch.location(in: terminalView)
         // The shield spans the split tree, but a selection must start in
         // the terminal that owns it, never on text in an adjacent session.
         guard terminalView.bounds.contains(point) else { return false }

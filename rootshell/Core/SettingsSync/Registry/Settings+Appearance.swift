@@ -12,6 +12,7 @@ extension AppearanceManager.AppearanceMode: SettingValue {}
 extension AppIconManager.AppIconVariant: SettingValue {}
 extension CursorStyle: SettingValue {}
 extension CursorBlinkMode: SettingValue {}
+extension CursorInactiveStyle: SettingValue {}
 extension CursorEffect: SettingValue {}
 extension SelectionAppearanceMode: SettingValue {}
 extension TransparencyManager.BlurStyle: SettingValue {}
@@ -145,13 +146,32 @@ nonisolated extension Settings {
         static let height = SettingKey(
             "cursorHeight", default: 0, group: .cursor, configKey: "cursor-height", range: -100...100,
             title: String(localized: "Cursor Height", comment: "Setting title"))
+        static let cornerRadius = SettingKey(
+            "cursorCornerRadius", default: 0.0, group: .cursor, configKey: "cursor-corner-radius", range: 0...1,
+            title: String(localized: "Cursor Roundness", comment: "Setting title"))
+        static let allowShapeChange = SettingKey(
+            "cursorAllowShapeChange", default: true, group: .cursor, configKey: "cursor-allow-shape-change",
+            title: String(localized: "Let Apps Change Cursor Shape", comment: "Setting title"))
+        static let inactiveStyle = SettingKey(
+            "cursorInactiveStyle", default: CursorInactiveStyle.hollow, group: .cursor, configKey: "cursor-style-unfocused",
+            title: String(localized: "Inactive Cursor", comment: "Setting title"))
+        static let line = SettingKey(
+            "cursorLine", default: false, group: .cursor, configKey: "cursor-line",
+            title: String(localized: "Cursor Line", comment: "Setting title"))
+        static let shadow = SettingKey(
+            "cursorShadow", default: false, group: .cursor, configKey: "cursor-shadow",
+            title: String(localized: "Cursor Shadow", comment: "Setting title"))
+        static let autoContrast = SettingKey(
+            "cursorAutoContrast", default: false, group: .cursor, configKey: "cursor-auto-contrast",
+            title: String(localized: "Keep Cursor Visible", comment: "Setting title"))
         static let enabledBuiltInShadersLegacy = AnySettingDefinition.opaque(
             "enabledBuiltInShaders", group: .cursor,
             title: String(localized: "Enabled Built-in Shaders (legacy)", comment: "Setting title"))
 
         static let all: [AnySettingDefinition] = [
             style.erased, blinkEnabled.erased, blinkMode.erased, effect.erased, color.erased, textColor.erased,
-            opacity.erased, thickness.erased, height.erased, enabledBuiltInShadersLegacy,
+            opacity.erased, thickness.erased, height.erased, cornerRadius.erased, allowShapeChange.erased,
+            inactiveStyle.erased, line.erased, shadow.erased, autoContrast.erased, enabledBuiltInShadersLegacy,
         ]
     }
 
@@ -228,6 +248,15 @@ nonisolated extension Settings {
         static let tabCloseEffect = SettingKey(
             "tabCloseEffect", default: TabCloseEffect.off, group: .shaders, configKey: "tab-close-effect",
             title: String(localized: "Tab Close Effects", comment: "Setting title"))
+        static let paneFocusEffect = SettingKey(
+            "paneFocusEffect", default: PaneFocusEffect.off, group: .shaders, configKey: "pane-focus-effect",
+            title: String(localized: "Pane Focus Effects", comment: "Setting title"))
+        static let paneFocusMoment = SettingKey(
+            "paneFocusMoment", default: PaneFocusMoment.both, group: .shaders, configKey: "pane-focus-effect-moment",
+            title: String(localized: "Play Pane Focus Effect On", comment: "Setting title"))
+        static let paneFocusStrength = SettingKey(
+            "paneFocusStrength", default: PaneFocusStrength.normal, group: .shaders, configKey: "pane-focus-effect-strength",
+            title: String(localized: "Pane Focus Effect Strength", comment: "Setting title"))
 
         static let animationMode = SettingKey(
             "shaderAnimationMode", default: ShaderManager.AnimationMode.whenFocused, group: .shaders,
@@ -289,6 +318,7 @@ nonisolated extension Settings {
             solarCachedLocation.erased, videoPausedDownloads, effectIncludesPinnedSidebar.erased,
             keyboardBackgroundEffect.erased, keyboardEffectId.erased, sidebarEffectId.erased,
             themeGradientBackdrop.erased, textAboveEffect.erased, tabCloseEffect.erased,
+            paneFocusEffect.erased, paneFocusMoment.erased, paneFocusStrength.erased,
         ]
     }
 }

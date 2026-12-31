@@ -54,6 +54,27 @@ nonisolated struct TabGroupID: Hashable, Codable, Sendable, Identifiable {
         }
     }
 
+    init(kind: Kind, value: String) {
+        self.kind = kind
+        self.value = value
+    }
+
+    init?(rawValue: String) {
+        switch rawValue {
+        case "local": self = .local
+        case "browser": self = .browser
+        default:
+            let parts = rawValue.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            guard parts.count == 2 else { return nil }
+            let kinds: [String: Kind] = [
+                "host": .remoteHost, "domain": .remoteDomain, "network": .remoteNetwork, "tmux": .tmux,
+                "herdr": .herdr, "herdr-core": .herdrCore, "rex": .rex, "other": .other,
+            ]
+            guard let kind = kinds[parts[0]] else { return nil }
+            self.init(kind: kind, value: parts[1])
+        }
+    }
+
     static func herdr(ownerID: UUID) -> TabGroupID {
         TabGroupID(kind: .herdr, value: ownerID.uuidString.lowercased())
     }
@@ -259,6 +280,17 @@ final class TabModel: Identifiable {
 
     var windowId: String
 
+    /// Which server window this tab shows, for its saved place. Nil for local
+    /// tabs, and for a server that is not known yet.
+    @ObservationIgnored var placementKey: RemoteTabKey?
+
+    /// The gateway of the connection that made this tab, or that this tab
+    /// carries.
+    var projectionOwnerID: UUID? {
+        rexGatewayUUID ?? owningGatewayTerminalUUID ?? TmuxTabBadgeResolver.ownerID(for: self)
+            ?? TmuxTabBadgeResolver.herdrOwnerID(for: self) ?? TabsModel.herdrCoreOwnerID(for: self)
+    }
+
     /// Hosts the `tmux -CC` gateway surface. The tab stays visible, like iTerm2.
     var isTmuxGateway: Bool = false {
         didSet { markGroupingChanged(oldValue, isTmuxGateway) }
@@ -297,6 +329,9 @@ final class TabModel: Identifiable {
         didSet { markGroupingChanged(oldValue, isHerdrCoreWindow) }
     }
     var herdrCoreAddress: String?
+    /// The name given to this terminal's tab in Herdr. While set it is the
+    /// tab's title; nil lets the program name the tab.
+    var herdrCoreTabName: String?
 
     /// Window membership is independent of sidebar overrides. One Rex
     /// connection can project windows from multiple sessions at once.
@@ -321,6 +356,12 @@ final class TabModel: Identifiable {
     /// but still persists and closes as a shell.
     var isRexGateway: Bool = false {
         didSet { markGroupingChanged(oldValue, isRexGateway) }
+    }
+
+    /// A status tab in a window the connection's own is not in. It only shows
+    /// the connection, so closing it does not end that.
+    var isRexStatusCopy: Bool {
+        isRexGateway && !splitTree.contains { $0.uuid == rexGatewayUUID }
     }
 
     /// A Rex window. Never persisted: the server keeps it, and the
@@ -742,6 +783,7 @@ final class TabModel: Identifiable {
            !isTmuxWindow,
            !isHerdrWindow,
            rexWindowLabel == nil,
+           herdrCoreTabName == nil,
            let resolved = Self.resolveTitle(rawTitle: focusedTerminal.state.title, on: focusedTerminal),
            title != resolved {
             title = resolved
@@ -776,7 +818,8 @@ final class TabModel: Identifiable {
                 guard let self, let terminal, self.observedTerminal === terminal else { return }
                 let newTitle = terminal.state.title
                 // (id=tmux-window-title-single-writer)
-                if !self.isTmuxWindow && !self.isHerdrWindow && self.rexWindowLabel == nil {
+                if !self.isTmuxWindow && !self.isHerdrWindow && self.rexWindowLabel == nil
+                    && self.herdrCoreTabName == nil {
                     if !self.observedTerminalHasReceivedRealTitle {
                         if !Self.shouldUseFallbackTitle(newTitle) {
                             self.observedTerminalHasReceivedRealTitle = true
@@ -948,7 +991,9 @@ final class TabModel: Identifiable {
 
     /// Nil means keep the existing title (local shells with a fallback title).
     static func resolveTitle(rawTitle: String, on terminal: Ghostty.TerminalView) -> String? {
-        if !shouldUseFallbackTitle(rawTitle) { return rawTitle }
+        if !shouldUseFallbackTitle(rawTitle) {
+            return terminal.isHerdrCorePane ? HerdrCore.shortTitle(rawTitle) : rawTitle
+        }
         switch terminal.connectionConfig {
         case .ssh(let config): return config.displayName
         case .mosh(let config): return config.sshConfig.displayName
@@ -1133,12 +1178,64 @@ final class TabsModel {
                 }
             }
             let liveIDs = Set(tabs.map(\.id))
+            layout.absorb(live: slots)
+            if !tabs.isEmpty { isAwaitingServer = false }
             primaryProjectAssignments = primaryProjectAssignments.filter { liveIDs.contains($0.key) }
             selectionHistory.removeAll { !liveIDs.contains($0) }
             pruneWarmTabs(keeping: liveIDs)
             scheduleSelectedGroupRefresh()
             AgentAttentionCenter.shared.topologyDidChange()
         }
+    }
+
+    // MARK: - Layout
+
+    /// The order of this window's tabs, with places held for server tabs that
+    /// are away.
+    @ObservationIgnored var layout = TabLayout()
+    /// An empty window whose tabs all come from a server that is not attached.
+    var awaitsServerTabs: Bool { isAwaitingServer && tabs.isEmpty && !layout.remoteKeys.isEmpty }
+    private var isAwaitingServer = false
+    /// The server tab to select once it is back, unless the user picks first.
+    @ObservationIgnored private(set) var awaitedSelection: (key: RemoteTabKey, revision: UInt64)?
+
+    var slots: [TabSlot] { tabs.map(\.slot) }
+
+    func restoreLayout(_ saved: TabLayout) {
+        layout = saved
+        layout.absorb(live: slots)
+        awaitServerTabs()
+        awaitSelection(saved.selected)
+    }
+
+    func awaitServerTabs() { isAwaitingServer = tabs.isEmpty }
+
+    func awaitSelection(_ key: RemoteTabKey?) {
+        awaitedSelection = key.map { ($0, selectionRevision) }
+    }
+
+    var validAwaitedSelection: RemoteTabKey? {
+        awaitedSelection.flatMap { $0.revision == selectionRevision ? $0.key : nil }
+    }
+
+    /// Names the tab still awaited, not the stand-in shown meanwhile.
+    var layoutForPersistence: TabLayout {
+        var saved = layout
+        saved.selected = validAwaitedSelection ?? layout.selected
+        return saved
+    }
+
+    /// Selects a returning tab if it was in front, or if nothing is.
+    func selectAwaited(_ tab: TabModel) {
+        let awaited = validAwaitedSelection
+        guard selectedTabID == nil || awaited != nil && awaited == tab.placementKey else { return }
+        select(tab, stillAwaiting: awaited)
+    }
+
+    /// A selection the user did not make, so the awaited tab is still due.
+    func select(_ tab: TabModel, stillAwaiting awaited: RemoteTabKey?) {
+        tab.selectInWindow()
+        awaitSelection(awaited == tab.placementKey ? nil : awaited)
     }
 
     /// Stored mirror of the selected tab's effective group, kept in sync with
@@ -1167,6 +1264,8 @@ final class TabsModel {
                 selectionHistory.append(selectedTabID)
             }
             selectionRevision &+= 1
+            // Kept while nothing is selected: its server may be back.
+            if let selectedTab { layout.selected = selectedTab.placementKey }
             releaseGatewayKeyboard(restoreFocus: false)
             gatewayRevealTask?.cancel()
             gatewayRevealTask = nil
@@ -1644,7 +1743,7 @@ final class TabsModel {
             let auto = autoIDs[tab.id] ?? .other(String(localized: "Other", comment: "Tab group title for uncategorized terminals"))
             let override = tabGroupOverrides[tab.id].flatMap { validIDs.contains($0) ? $0 : nil }
             // Suspend a carrying shell's custom group until it disconnects.
-            let id = auto.kind == .rex ? auto : (override ?? auto)
+            let id = auto.kind == .rex && !tab.isRexWindow ? auto : (override ?? auto)
             effectiveIDs[tab.id] = id
             if tab.rexGatewayUUID != nil, !tab.isRexWindow, tab.rexGatewayGroupSessionID != nil {
                 rexGateways.append((id, tab.id))
@@ -2095,9 +2194,8 @@ final class TabsModel {
         }.compactMap(\.herdrTabId)
     }
 
-    /// Only the native herdr group follows server order.
-    func synchronizeHerdrGroupOrder(_ orderedIDs: [UUID], ownerID: UUID) {
-        let groupID = TabGroupID.herdr(ownerID: ownerID)
+    /// Only groups arranged by their server, herdr and herdr-core, follow its order.
+    func synchronizeGroupOrder(_ orderedIDs: [UUID], in groupID: TabGroupID) {
         guard let group = availableGroups.first(where: { $0.id == groupID }) else { return }
         let members = Set(group.tabIDs)
         guard let replacement = TabOrderRules.replacingSubsequence(
@@ -2111,7 +2209,8 @@ final class TabsModel {
     func moveTabInActiveOrder(movingID: UUID, toTargetID targetID: UUID) -> Bool {
         guard movingID != targetID,
               let movingTab = tab(withID: movingID),
-              tab(withID: targetID) != nil else { return false }
+              let targetTab = tab(withID: targetID),
+              movingTab.allowsLocalReorder(past: targetTab, inProject: isProjectGroupingActive) else { return false }
 
         switch orderProjection.mode {
         case .flat:
@@ -2500,18 +2599,19 @@ final class TabsModel {
         return groupingSnapshot().effectiveIDs[tab.id]
     }
 
-    /// The whole family, ignoring group overrides. Gateway moves need every
-    /// member, or left-behind placeholders fail adoption.
-    func tmuxFamilyTabIDs(ownerID: UUID) -> [UUID] {
-        tabs.compactMap { Self.tmuxOwnerID(for: $0) == ownerID ? $0.id : nil }
+    /// A gateway and the tabs of its server here, ignoring group overrides.
+    func serverFamilyTabIDs(ownerID: UUID) -> [UUID] {
+        tabs.compactMap { $0.projectionOwnerID == ownerID ? $0.id : nil }
     }
 
     func setGroupOverride(for tabID: UUID, to groupID: TabGroupID) {
-        // Rex groups follow the server, never an override.
-        guard let tab = tab(withID: tabID), tab.rexGatewayUUID == nil, groupID.kind != .rex else { return }
+        // A Rex group holds its session's tabs only.
+        guard let tab = tab(withID: tabID), tab.rexGatewayUUID == nil || tab.isRexWindow,
+              groupID.kind != .rex else { return }
         let validIDs = Set(groupingSnapshot().groupOrder)
         guard validIDs.contains(groupID) else { return }
         tabGroupOverrides[tabID] = groupID
+        if let key = tab.placementKey { layout.setGroup(groupID.rawValue, for: key) }
         if selectedTabID == tabID {
             activeGroupID = groupID
         }
@@ -2520,6 +2620,7 @@ final class TabsModel {
     func clearGroupOverride(for tabID: UUID) {
         guard let tab = tab(withID: tabID) else { return }
         tabGroupOverrides.removeValue(forKey: tabID)
+        if let key = tab.placementKey { layout.setGroup(nil, for: key) }
         if selectedTabID == tabID {
             activeGroupID = effectiveGroupID(for: tab)
         }

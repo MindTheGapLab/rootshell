@@ -22,6 +22,16 @@ nonisolated extension Settings {
             "openLinksFromPrograms", default: false, group: .terminal, policy: .localByDefault,
             configKey: "open-links-from-programs",
             title: String(localized: "Open Links from Programs", comment: "Setting title"))
+        /// Kitty graphics naming a file or shared memory on this device; the
+        /// answer tells the program whether it exists.
+        static let imageFilesLocal = SettingKey(
+            "imageFilesLocal", default: true, group: .terminal, policy: .localByDefault,
+            configKey: "image-files-local",
+            title: String(localized: "Load Images from Files (Local)", comment: "Setting title"))
+        static let imageFilesRemote = SettingKey(
+            "imageFilesRemote", default: false, group: .terminal, policy: .localByDefault,
+            configKey: "image-files-remote",
+            title: String(localized: "Load Images from Files (Remote)", comment: "Setting title"))
         static let terminalTypeLocal = SettingKey(
             "terminalTypeLocal", default: TerminalTypeSettings.localFallback, group: .terminal, policy: .localByDefault,
             configKey: "terminal-type-local",
@@ -55,6 +65,7 @@ nonisolated extension Settings {
         static let all: [AnySettingDefinition] = [
             programURLRequestReplayCache.erased,
             openLinksFromPrograms.erased,
+            imageFilesLocal.erased, imageFilesRemote.erased,
             terminalTypeLocal.erased, terminalTypeRemote.erased, localShellCommand.erased,
             paddingXOverride.erased, paddingYOverride.erased,
             rcfileInProgress.erased, rcfileConsecutiveFailures.erased, rcfileLastFailureTimestamp.erased,
@@ -82,6 +93,10 @@ nonisolated extension Settings {
             "tabExposeGestureEnabled", default: true, group: .gestures,
             configKey: "tab-expose-gesture-enabled",
             title: String(localized: "Pull Down for Tab Exposé", comment: "Setting title"))
+        static let equalizeFromDivider = SettingKey(
+            "equalizeFromDividerEnabled", default: true, group: .gestures,
+            configKey: "equalize-from-divider-enabled",
+            title: String(localized: "Equalize Panes from Divider", comment: "Setting title"))
         static let mouseCaptureByDefault = SettingKey(
             "mouseCaptureByDefault", default: true, group: .gestures, policy: .localByDefault,
             configKey: "mouse-capture-by-default",
@@ -111,7 +126,7 @@ nonisolated extension Settings {
 
         static let all: [AnySettingDefinition] = [
             scrollMode.erased, lineScrollback.erased, rubberBandScrollback.erased,
-            twoFingerLongPressDuration.erased, tabExposeGesture.erased, mouseCaptureByDefault.erased,
+            twoFingerLongPressDuration.erased, tabExposeGesture.erased, equalizeFromDivider.erased, mouseCaptureByDefault.erased,
             trackpadCursorScrollStripWidth.erased, trackpadCursorScrollStripNatural.erased,
             touchScrollSpeed.erased, touchScrollAcceleration.erased,
             swipeBindings.erased, touchScrollModeLegacy,
