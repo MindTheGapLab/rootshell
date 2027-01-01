@@ -803,6 +803,8 @@ struct SettingsSearchEntry: Identifiable, Hashable {
                 keywords: ["sidebar", "switcher", "density", "compact", "dense", "row height"]),
             row("window-sidebar-agent-rows", String(localized: "Sidebar Agent Rows"), in: .windowTabSwitcher,
                 keywords: ["sidebar", "switcher", "agent", "card", "one line", "two lines"]),
+            row("window-sidebar-group-outlines", String(localized: "Sidebar Group Outlines"), in: .windowTabSwitcher,
+                keywords: ["sidebar", "switcher", "outline", "border", "box", "indent", "groups"]),
             row("window-tabs-in-titlebar", String(localized: "Tabs in Title Bar"), in: .windowTabBar,
                 keywords: ["titlebar", "tabs"], available: isCatalyst),
             row("window-hide-titlebar", String(localized: "Hide Title Bar"), in: .windowTabBar,
@@ -880,10 +882,10 @@ struct SettingsSearchEntry: Identifiable, Hashable {
             // MARK: Colors
             row("improve-text-contrast", String(localized: "Improve Text Contrast"), in: .palette, icon: "textformat",
                 keywords: ["contrast", "readability", "legibility", "faint", "dim", "minimum contrast", "accessibility"]),
-            row("palette-generate", String(localized: "Generate Palette"), in: .palette,
-                keywords: ["generate", "256", "ansi"]),
-            row("palette-harmonious", String(localized: "Harmonious Mode"), in: .palette, icon: "circle.lefthalf.filled",
-                keywords: ["harmonious", "harmony"]),
+            row("palette-generate", String(localized: "Match Theme in 256-Color Programs"), in: .palette, icon: "swatchpalette",
+                keywords: ["generate palette", "256", "ansi", "xterm", "standard", "color cube", "hex", "escape code"]),
+            row("palette-harmonious", String(localized: "Light and Dark in 256-Color Programs"), in: .palette, icon: "circle.lefthalf.filled",
+                keywords: ["harmonious mode", "harmony", "light theme"]),
             row("host-tint", String(localized: "Tint by Host"), in: .palette, icon: "paintpalette",
                 keywords: ["host color", "server color", "fingerprint", "per host", "background tint"]),
 
